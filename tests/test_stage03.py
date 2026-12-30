@@ -1,8 +1,10 @@
-"""Desktop checks for the archived Stage 02 build. No Pico required."""
+"""Desktop checks for the archived Stage 03 build. No Pico required."""
 import importlib.util
 import io
 import sys
 import unittest
+from tempfile import TemporaryDirectory
+from contextlib import chdir
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -46,10 +48,11 @@ def boot(display_failures=0):
         return load("main")
 
 
-class Stage02(unittest.TestCase):
+class Stage03(unittest.TestCase):
     def setUp(self):
         self.output = io.StringIO()
         self.enterContext(redirect_stdout(self.output))
+        self.enterContext(chdir(self.enterContext(TemporaryDirectory())))
         self.app = boot()
         self.spi = self.app._lora_spi
         self.uart = self.app._gps_uart
@@ -67,15 +70,82 @@ class Stage02(unittest.TestCase):
         self.assertTrue(self.app._check_gps())
         self.assertEqual(self.app.gps.get_live_fix(100), (None, None))
 
-    def test_split_sentence_and_home(self):
+    def test_split_sentence_and_slot(self):
         self.uart.any.return_value = 1
         self.uart.read.side_effect = [b"$GPRMC,000000,A,0730.000,S,",
                                       b"08015.000,W,0,0,010100\r\n"]
         fix = self.app.gps.get_live_fix()
         self.assertEqual(fix, (-7.5, -80.25))
-        self.app.gps.save_home(*fix)
-        self.assertEqual(self.app.gps.get_home(), fix)
-        self.assertFalse(self.app.GPSReader(self.uart).has_home())
+        self.assertTrue(self.app.gps.save_location("Home1", *fix))
+        self.assertEqual(self.app.GPSReader(self.uart).get_location("Home1"), fix)
+
+    def test_all_slots_and_overwrite(self):
+        self.assertEqual(self.app.SLOT_NAMES, ("Home1", "Home2", "Emergency"))
+        for i, name in enumerate(self.app.SLOT_NAMES):
+            self.assertTrue(self.app.gps.save_location(name, i, -i))
+        self.assertTrue(self.app.gps.save_location("Home2", 3, 4))
+        reader = self.app.GPSReader(self.uart)
+        self.assertEqual([reader.get_location(k) for k in self.app.SLOT_NAMES],
+                         [(0, 0), (3, 4), (2, -2)])
+        self.assertFalse(Path("saved_locations.json.tmp").exists())
+
+    def test_invalid_json(self):
+        Path("saved_locations.json").write_text("{")
+        self.assertEqual(self.app.GPSReader(self.uart).locations, {})
+
+    def test_failed_rename_keeps_new_value_only_in_memory(self):
+        gps = self.app.gps
+        self.assertTrue(gps.save_location("Home1", 1, 2))
+        with patch("os.rename", side_effect=OSError("rename failed")):
+            self.assertFalse(gps.save_location("Home1", 3, 4))
+        self.assertEqual(gps.get_location("Home1"), (3, 4))
+        self.assertEqual(self.app.GPSReader(self.uart).get_location("Home1"), (1, 2))
+
+    def test_wait_polls_receiver(self):
+        self.uart.any.return_value = 1
+        self.uart.read.return_value = b"$GPRMC,000000,A,0730.000,N,08015.000,E\n"
+        with patch.object(self.app, "poll_events", return_value=["select"]):
+            self.assertEqual(self.app.wait_for_event(), "select")
+        self.assertEqual(self.app.acquire_gps_fix_interactive(), (7.5, 80.25))
+
+    def test_sleep_polls_receiver(self):
+        with patch.object(self.app, "poll_events", side_effect=[[], ["back"]]), \
+                patch.object(self.app.gps, "poll") as poll:
+            self.app.enter_sleep_mode()
+            poll.assert_called_once()
+
+    def test_search_handles_sos_then_cancel(self):
+        with patch.object(self.app, "wait_for_event", side_effect=[None, "sos", "back"]), \
+                patch.object(self.app, "trigger_sos") as sos:
+            self.assertIsNone(self.app.acquire_gps_fix_interactive())
+            sos.assert_called_once()
+
+    def test_empty_slot(self):
+        with patch.object(self.app, "wait_menu_event", side_effect=["select", "back"]), \
+                patch.object(self.app, "send_over_radio") as send:
+            self.app.menu_send_saved_location()
+            send.assert_not_called()
+
+    def test_saved_payload(self):
+        self.app.gps.save_location("Home2", -7.5, 80.25)
+        with patch.object(self.app, "wait_menu_event", side_effect=["down", "transmit", "back"]), \
+                patch.object(self.app, "send_over_radio") as send:
+            self.app.menu_send_saved_location()
+            send.assert_called_once_with("TYPE:LOC|SLOT:Home2|LAT:-7.50000|LON:80.25000")
+
+    def test_live_payload_and_display(self):
+        with patch.object(self.app, "wait_menu_event", side_effect=["select", "back"]), \
+                patch.object(self.app, "acquire_gps_fix_interactive", return_value=(7.5, 80.25)), \
+                patch.object(self.app, "send_over_radio") as send:
+            self.app.menu_location()
+            send.assert_called_once_with("TYPE:GPS|LAT:7.50000|LON:80.25000")
+        self.app.oled.text.assert_any_call("Sent: 7.50000,80.25000", 0, 28)
+
+    def test_save_display(self):
+        with patch.object(self.app, "wait_menu_event", side_effect=["select", "back"]), \
+                patch.object(self.app, "acquire_gps_fix_interactive", return_value=(7.5, 80.25)):
+            self.app.menu_save_location()
+        self.app.oled.text.assert_any_call("Saved Home1: 7.5000,80.2500", 0, 28)
 
     def test_cached_fix_survives_void_sentence(self):
         self.uart.any.return_value = 1
@@ -83,9 +153,11 @@ class Stage02(unittest.TestCase):
                                       b"$GPRMC,000001,V,,,,\n"]
         first = self.app.gps.get_live_fix()
         self.assertEqual(first, (7.5, 80.25))
-        self.assertEqual(self.app.gps.get_live_fix(), first)
+        self.app.gps.poll()
+        self.assertEqual(self.app.gps.get_cached_fix(), first)
         self.uart.any.return_value = 0
-        self.assertEqual(self.app.gps.get_live_fix(), first)
+        self.app.gps.poll()
+        self.assertEqual(self.app.gps.get_cached_fix(), first)
 
     def test_tx_timeout_skips_simulated_ack(self):
         self.spi.read.return_value = b"\x00"

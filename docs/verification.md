@@ -1,36 +1,35 @@
-# Stage 02 · Verification
+# Stage 03 · Verification
 
-[Overview](../README.md) · [Setup](stage-02.md)
+[Overview](../README.md) · [Location guide](stage-03.md)
 
 ## Desktop checks
 
-Run from the repository root with Python 3.11 or newer. The [tests](../tests/test_stage02.py) use the standard library and load the original application, message catalog, Morse tables and both historical drivers. They substitute a virtual clock, deterministic random inputs, a display and MicroPython hardware interfaces.
+Run from the repository root using Python 3.11 or newer. The standard-library [tests](../tests/test_stage03.py) load the original application and drivers with a virtual clock, mock peripherals and temporary storage. They use synthetic coordinates. The second command checks the [six firmware hashes](stage-03.sha256) on systems with sha256sum.
 
 ```sh
-python -B tests/test_stage02.py -v
-sha256sum -c docs/stage-02.sha256
+python -B tests/test_stage03.py -v
+sha256sum -c docs/stage-03.sha256
 ```
 
-The second command checks the [six firmware hashes](stage-02.sha256) on systems with sha256sum.
+All 23 desktop tests passed for the first revision. The tests record historical behavior, including known limitations.
 
-| Area | Expected behavior |
+| Area | Checks |
 | --- | --- |
-| Display | Check first-attempt success, recovery on attempt six and recovery after two alert cycles. |
-| GPS | UART activity alone passes startup. Split sentences, southern and western coordinates, home storage and stale fixes are exercised. |
-| Radio | The driver accepts version 0x12 and rejects an unexpected version. A timeout or SPI exception skips the simulated acknowledgement. |
-| Messaging | The app prefixes NODE1, supports both preset actions and switches the simulated result between random values 216 and 217. |
-| SOS and Morse | The SOS screen still says SENT after a timeout. All 36 Morse characters round-trip. |
-
-## Snapshot results
-
-The [first revision](https://github.com/dihindubandara/rescue-link/tree/473a6d2709ebc0aff45a88544ce667f51c664d34) passed all 11 desktop tests, including propagation of an OLED startup error. The second passed all 13 tests. Three display timing and recovery cases replace the single startup failure case. Timings use a virtual clock.
+| GPS | Activity without a fix, split sentences, sign conversion, cached positions after void data and silence |
+| Event loop | Polling during menu waits and idle, SOS handling and cancellation during search |
+| Storage | Three slots, overwrite, reload, missing or invalid JSON, failed rename and RAM versus disk state |
+| Interface | Empty-slot handling, packet formatting and the OLED text calls for live and saved confirmations |
+| Regression | Display startup retries, radio detection, timeout and exception handling, simulated acknowledgements, presets, Morse and SOS |
 
 ## Bench checklist
 
-These checks require equipment. Desktop tests provide no measurements of radio range, position accuracy, power consumption or actual delivery.
+These checks remain unverified on physical hardware. Use a simulator or controlled test setup with synthetic positions. Record observations independently of the desktop results.
 
-- [ ] Observe the OLED during a cold start and record any initialization errors.
-- [ ] Confirm that absent UART traffic produces the GPS error screen. Press SEND to continue.
-- [ ] Supply a synthetic active GPRMC sentence, then a void sentence. Compare the displayed position with the previous fix.
-- [ ] Save a home location and restart to verify that the stored position clears.
-- [ ] In a radio simulator, compare TxDone and timeout behavior with the same preset. Record the serial output and LED pattern separately.
+- [ ] Acquire a fix while another menu is open and again while the display is asleep.
+- [ ] Start with no fix. Try BACK during acquisition and check that the chosen slot remains unchanged.
+- [ ] Save all three slots, restart and compare the retrieved positions with the inputs.
+- [ ] Compare the OLED output for short and long signed coordinates. Check the rightmost digits.
+- [ ] Compare a live payload and a saved payload with the receiver disconnected after acquisition.
+- [ ] Check actual flash behavior when replacing an existing JSON file.
+
+The tests do not establish position accuracy, battery life, radio range or delivery to a second node.

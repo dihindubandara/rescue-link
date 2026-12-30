@@ -5,3 +5,4 @@ __pycache__/
 device_settings.json
 saved_locations.json
 survey_log.csv
+saved_locations.json.tmp

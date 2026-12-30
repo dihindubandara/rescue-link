@@ -1,11 +1,19 @@
 # Development history
 
+## Stage 03 · GPS acquisition and saved locations
+
+### Background polling · main3.py
+
+- Integrated gps_driver1.py with the existing event and idle loops.
+- Added a cancellable GPS search with SOS handling and three persistent slots in place of the single in-memory home location.
+- Added live and saved coordinate packet checks and tests for storage failures.
+
 ## v0.2.0 · Stage 02 · Radio and GPS interfaces
 
 ### OLED recovery · main2.py
 
 - Added the historical startup delay, six display attempts and recurring audible and visual alerts until recovery. No changes to the radio, GPS or message logic between the two snapshots.
-- Documented [pin assignments and startup behavior](docs/stage-02.md) and [verification results](docs/verification.md).
+- Documented [pin assignments and startup behavior](https://github.com/dihindubandara/rescue-link/blob/v0.2.0/docs/stage-02.md) and [verification results](https://github.com/dihindubandara/rescue-link/blob/v0.2.0/docs/verification.md).
 
 ### [Initial integration · main1.py](https://github.com/dihindubandara/rescue-link/tree/473a6d2709ebc0aff45a88544ce667f51c664d34)
 

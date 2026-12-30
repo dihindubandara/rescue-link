@@ -38,7 +38,7 @@ from ssd1306 import SSD1306_I2C
 import morse
 from messages import PREDEFINED_MESSAGES
 from lora_driver import SimpleLoRa, LoRaError
-from gps_driver import GPSReader
+from gps_driver import GPSReader, SLOT_NAMES
 
 NODE_ID = "NODE1"   # change to "NODE2" etc. on the other node(s)
 
@@ -364,11 +364,14 @@ def poll_events():
 
 def wait_for_event(timeout_ms=None):
     """Block until an event happens (or timeout_ms elapses -> returns None).
-    Also drives the idle 'ready' heartbeat so it works on every screen."""
+    Also drives the idle 'ready' heartbeat, and continuously drains the GPS
+    UART (see gps_driver.GPSReader.poll docstring) so it works on every
+    screen - a fix acquired while you're composing a message isn't lost."""
     start = time.ticks_ms()
     last_heartbeat = start
     while True:
         evs = poll_events()
+        gps.poll()
         if evs:
             return 'sos' if 'sos' in evs else evs[0]
         now = time.ticks_ms()
@@ -667,11 +670,102 @@ def menu_messages():
 
 # ---------------------------------------------------------------- LOCATION MENU
 
+# ---------------------------------------------------------------- LOCATION MENU
+
+def acquire_gps_fix_interactive(action_label="Locating"):
+    """
+    Non-blocking GPS acquisition screen, used for BOTH 'Send Live GPS' and
+    'Save Location'. This deliberately does NOT just block on a timeout -
+    a real cold-start fix can take up to ~5 minutes, and this device's
+    most critical function (SOS) must never have a blind spot that long,
+    self-imposed or not. Every loop tick still runs through the normal
+    wait_for_event() machinery, so SOS fires immediately if pressed, and
+    BACK lets the user cancel the search entirely.
+
+    Returns (lat, lon) once a fix is found, or None if the user cancelled.
+
+    Note: deliberately uses wait_for_event(), not wait_menu_event() - an
+    ongoing GPS search the user asked for isn't "inactivity", so it's
+    intentionally exempt from the 3-minute idle-timeout-to-home behavior.
+    """
+    start = time.ticks_ms()
+    while True:
+        if gps.has_fix():
+            return gps.get_cached_fix()
+        elapsed_s = time.ticks_diff(time.ticks_ms(), start) // 1000
+        render_text_screen(
+            [action_label + "...", "%ds (up to ~5min)" % elapsed_s, "SOS still works"],
+            "BACK=cancel",
+        )
+        ev = wait_for_event(timeout_ms=1000)   # redraw ~every second either way
+        if ev == 'sos':
+            trigger_sos()
+        elif ev == 'back':
+            return None
+        # any other event, or a plain timeout tick - just loop and redraw
+
+
+def _slot_menu_items():
+    return ["%s [%s]" % (name, "set" if gps.has_location(name) else "--") for name in SLOT_NAMES]
+
+
+def menu_send_saved_location():
+    idx = 0
+    while True:
+        render_menu("Send Saved Loc", _slot_menu_items(), idx, "SEL/SEND=go BACK=exit")
+        ev = wait_menu_event()
+        if ev == 'up':
+            idx = (idx - 1) % len(SLOT_NAMES)
+        elif ev == 'down':
+            idx = (idx + 1) % len(SLOT_NAMES)
+        elif ev == 'back':
+            return
+        elif ev == 'sos':
+            trigger_sos()
+        elif ev in ('select', 'transmit'):
+            slot = SLOT_NAMES[idx]
+            if not gps.has_location(slot):
+                beep_error(times=3, ms=120)
+                message_flash(slot + " is empty!")
+                continue
+            lat, lon = gps.get_location(slot)
+            payload = "TYPE:LOC|SLOT:%s|LAT:%.5f|LON:%.5f" % (slot, lat, lon)
+            send_over_radio(payload)
+            message_flash("Sent " + slot)
+
+
+def menu_save_location():
+    idx = 0
+    while True:
+        render_menu("Save Location", _slot_menu_items(), idx, "SEL/SEND=go BACK=exit")
+        ev = wait_menu_event()
+        if ev == 'up':
+            idx = (idx - 1) % len(SLOT_NAMES)
+        elif ev == 'down':
+            idx = (idx + 1) % len(SLOT_NAMES)
+        elif ev == 'back':
+            return
+        elif ev == 'sos':
+            trigger_sos()
+        elif ev in ('select', 'transmit'):
+            slot = SLOT_NAMES[idx]
+            fix = acquire_gps_fix_interactive("Saving " + slot)
+            if fix is None:
+                continue   # user cancelled with BACK - stay on the slot list
+            lat, lon = fix
+            if gps.save_location(slot, lat, lon):
+                message_flash("Saved %s: %.4f,%.4f" % (slot, lat, lon))
+            else:
+                beep_error(times=3, ms=120)
+                message_flash("Save failed!")
+
+
 def menu_location():
     idx = 0
-    items = ["Send Live GPS", "Send Home Loc", "Save Home Loc"]
+    items = ["Send Live GPS", "Send Saved Loc", "Save Location"]
     while True:
-        render_menu("Location Menu", items, idx, "SEL/SEND=go BACK=exit")
+        gps_status = "OK" if gps.has_fix() else "no fix"
+        render_menu("Location [%s]" % gps_status, items, idx, "SEL/SEND=go BACK=exit")
         ev = wait_menu_event()
         if ev == 'up':
             idx = (idx - 1) % len(items)
@@ -683,36 +777,21 @@ def menu_location():
             trigger_sos()
         elif ev in ('select', 'transmit'):
             if idx == 0:
-                render_text_screen(["Acquiring GPS", "fix..."])
-                lat, lon = gps.get_live_fix()
-                if lat is None:
-                    beep_error(times=3, ms=120)
-                    message_flash("No GPS fix!")
-                else:
-                    payload = "TYPE:GPS|LAT:%.5f|LON:%.5f" % (lat, lon)
-                    send_over_radio(payload)
-                    message_flash("Sent: %.5f,%.5f" % (lat, lon))
+                fix = acquire_gps_fix_interactive("Finding you")
+                if fix is None:
+                    continue   # cancelled with BACK
+                lat, lon = fix
+                payload = "TYPE:GPS|LAT:%.5f|LON:%.5f" % (lat, lon)
+                send_over_radio(payload)
+                message_flash("Sent: %.5f,%.5f" % (lat, lon))
             elif idx == 1:
-                if gps.has_home():
-                    lat, lon = gps.get_home()
-                    payload = "TYPE:HOME|LAT:%.5f|LON:%.5f" % (lat, lon)
-                    send_over_radio(payload)
-                    message_flash("Sent home loc")
-                else:
-                    beep_error(times=3, ms=120)
-                    message_flash("No home saved!")
+                menu_send_saved_location()
             elif idx == 2:
-                render_text_screen(["Acquiring GPS", "fix for home..."])
-                lat, lon = gps.get_live_fix()
-                if lat is None:
-                    beep_error(times=3, ms=120)
-                    message_flash("No GPS fix!")
-                else:
-                    gps.save_home(lat, lon)
-                    message_flash("Home saved: %.4f,%.4f" % (lat, lon))
+                menu_save_location()
 
 
 # ---------------------------------------------------------------- SLEEP / IDLE
+
 
 def enter_sleep_mode():
     """
@@ -729,6 +808,7 @@ def enter_sleep_mode():
     while True:
         if poll_events():
             break
+        gps.poll()
         time.sleep_ms(100)   # slower poll while "asleep"
     oled.poweron()
 
