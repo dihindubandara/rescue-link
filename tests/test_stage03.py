@@ -139,13 +139,26 @@ class Stage03(unittest.TestCase):
                 patch.object(self.app, "send_over_radio") as send:
             self.app.menu_location()
             send.assert_called_once_with("TYPE:GPS|LAT:7.50000|LON:80.25000")
-        self.app.oled.text.assert_any_call("Sent: 7.50000,80.25000", 0, 28)
+        self.app.oled.text.assert_any_call("Sent GPS loc:", 0, 24)
+        self.app.oled.text.assert_any_call("7.50000,80.25000", 0, 34)
 
     def test_save_display(self):
         with patch.object(self.app, "wait_menu_event", side_effect=["select", "back"]), \
                 patch.object(self.app, "acquire_gps_fix_interactive", return_value=(7.5, 80.25)):
             self.app.menu_save_location()
-        self.app.oled.text.assert_any_call("Saved Home1: 7.5000,80.2500", 0, 28)
+        self.app.oled.text.assert_any_call("Saved Home1:", 0, 24)
+        self.app.oled.text.assert_any_call("7.5000,80.2500", 0, 34)
+
+    def test_single_line_flash(self):
+        self.app.message_flash("Save failed!")
+        self.app.oled.text.assert_called_once_with("Save failed!", 0, 28)
+
+    def test_long_coordinate_line_is_not_wrapped(self):
+        coords = "-12.50000,-123.75000"
+        self.app.message_flash(["Sent GPS loc:", coords])
+        self.assertGreater(len(coords), 16)
+        self.app.oled.text.assert_any_call(coords, 0, 34)
+        self.assertEqual(self.app.oled.text.call_count, 2)
 
     def test_cached_fix_survives_void_sentence(self):
         self.uart.any.return_value = 1

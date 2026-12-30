@@ -4,7 +4,7 @@
 
 ## Reproduce the build
 
-This revision uses the original `main3.py`, `gps_driver1.py` and `lora_driver0.py` as `main.py`, `gps_driver.py` and `lora_driver.py`. The display, message and Morse modules are unchanged.
+The [first revision](https://github.com/dihindubandara/rescue-link/tree/42f74fc5cc319c4c48bf3c960ac21ab1c4153d62) uses `main3.py`. The current revision uses the original `main4.py`, `gps_driver1.py` and `lora_driver0.py` as `main.py`, `gps_driver.py` and `lora_driver.py`. Both revisions use identical GPS, radio, display, message and Morse modules.
 
 1. Use a Pico running MicroPython or an equivalent simulator with the expected peripheral models. Back up the board filesystem first.
 2. Copy all five support modules from [firmware](../firmware/) to the board root. Copy `main.py` last. Keep the filenames as published.
@@ -57,7 +57,7 @@ Once cached, a fix has no age limit. A void sentence or loss of UART traffic lea
 
 The driver updates RAM first, writes `saved_locations.json.tmp`, then renames it to `saved_locations.json`. A failed rename can leave the new value visible in RAM while the old value remains on disk. After “Save failed!”, verify the stored position before using it. Missing or invalid JSON starts with empty slots. Existing JSON dictionaries are accepted without checking every slot value.
 
-The first revision draws each save or live-send confirmation on one line, which can clip coordinates on the 128-pixel display.
+The first revision draws each save or live-send confirmation on one line, which can clip coordinates on the 128-pixel display. The second draws the label at y=24 and the coordinates at y=34. Long signed coordinate pairs can still exceed the 16-character width. Single-line notices retain y=28.
 
 ### Example serial output
 

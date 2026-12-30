@@ -422,8 +422,18 @@ def render_text_screen(lines, footer=""):
 
 
 def message_flash(text, delay_ms=1200):
+    """text can be a single string (one centered-ish line) or a list of
+    strings (stacked lines) - the OLED's default font only fits ~16
+    characters per line before running off the right edge, so anything
+    longer (like coordinate confirmations) should be passed as a list."""
     oled.fill(0)
-    oled.text(text, 0, 28)
+    if isinstance(text, str):
+        oled.text(text, 0, 28)
+    else:
+        y = 24
+        for line in text:
+            oled.text(line, 0, y)
+            y += 10
     oled.show()
     time.sleep_ms(delay_ms)
 
@@ -754,7 +764,7 @@ def menu_save_location():
                 continue   # user cancelled with BACK - stay on the slot list
             lat, lon = fix
             if gps.save_location(slot, lat, lon):
-                message_flash("Saved %s: %.4f,%.4f" % (slot, lat, lon))
+                message_flash(["Saved " + slot + ":", "%.4f,%.4f" % (lat, lon)])
             else:
                 beep_error(times=3, ms=120)
                 message_flash("Save failed!")
@@ -783,7 +793,7 @@ def menu_location():
                 lat, lon = fix
                 payload = "TYPE:GPS|LAT:%.5f|LON:%.5f" % (lat, lon)
                 send_over_radio(payload)
-                message_flash("Sent: %.5f,%.5f" % (lat, lon))
+                message_flash(["Sent GPS loc:", "%.5f,%.5f" % (lat, lon)])
             elif idx == 1:
                 menu_send_saved_location()
             elif idx == 2:

@@ -1,8 +1,14 @@
 # Development history
 
-## Stage 03 · GPS acquisition and saved locations
+## v0.3.0 · Stage 03 · GPS acquisition and saved locations
 
-### Background polling · main3.py
+### OLED confirmations · main4.py
+
+- Separated live-send and save labels from their coordinate values while retaining single-line notices.
+- Preserved the GPS driver, storage format and radio payloads from the first revision.
+- Updated the [location guide](docs/stage-03.md) and [verification results](docs/verification.md).
+
+### [Background polling · main3.py](https://github.com/dihindubandara/rescue-link/tree/42f74fc5cc319c4c48bf3c960ac21ab1c4153d62)
 
 - Integrated gps_driver1.py with the existing event and idle loops.
 - Added a cancellable GPS search with SOS handling and three persistent slots in place of the single in-memory home location.

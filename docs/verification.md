@@ -11,7 +11,7 @@ python -B tests/test_stage03.py -v
 sha256sum -c docs/stage-03.sha256
 ```
 
-All 23 desktop tests passed for the first revision. The tests record historical behavior, including known limitations.
+The [first revision](https://github.com/dihindubandara/rescue-link/tree/42f74fc5cc319c4c48bf3c960ac21ab1c4153d62) passed 23 desktop tests. The second passed 25. The revised checks verify two-line confirmations, unchanged single-line notices and the absence of automatic wrapping for long coordinates. The tests record historical behavior, including known limitations.
 
 | Area | Checks |
 | --- | --- |

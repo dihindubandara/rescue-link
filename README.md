@@ -31,6 +31,10 @@ flowchart TD
 
 **Send Live GPS** uses the last valid fix, even if it was acquired earlier. **Send Saved Loc** uses a named position and works without a current fix. Selecting the Emergency slot does not trigger SOS.
 
+## Two display revisions
+
+The [first revision](https://github.com/dihindubandara/rescue-link/tree/42f74fc5cc319c4c48bf3c960ac21ab1c4153d62) prints the label and coordinates together. The second puts the label above the coordinates. A save confirmation shows four decimal places, while the live-send screen shows five. Both packet formats retain five decimal places.
+
 ## Run the prototype
 
 - [Setup and pin assignments](docs/stage-03.md) covers the Pico connections, boot checks and controls.
