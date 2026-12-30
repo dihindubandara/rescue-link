@@ -493,26 +493,21 @@ class Stage07(unittest.TestCase):
             a.blind_morse_mode()
             self.assertEqual(events.call_count, 2)
 
-    def test_cancel_requests_sleep(self):
-        a = self.app
-        with patch.object(a, "wait_for_event", return_value="back"):
-            self.assertIsNone(a.acquire_gps_fix_interactive())
-        self.assertTrue(a.gps.asleep)
-        self.assertEqual(self.uart.write.call_count, 2)
-        self.assertEqual(self.uart.write.call_args_list[0].args[0], bytes([255, 255]))
+    def test_sleep_commands_disabled(self):
+        gps = self.app.gps
+        gps._parse_gprmc(b"$GPRMC,200000,A,0730.000,N,08015.000,E,0,0,311225")
+        gps.sleep()
+        gps.wake()
+        self.assertTrue(gps.has_fix())
+        self.assertFalse(gps.asleep)
+        self.uart.write.assert_not_called()
 
-    def test_capture_before_sleep(self):
+    def test_radio_settings(self):
         a = self.app
-        a.gps._parse_gprmc(b"$GPRMC,200000,A,0730.000,N,08015.000,E,0,0,311225")
-        self.assertEqual(a.acquire_gps_fix_interactive(), (7.5, 80.25, "01/01 01:30 LKT"))
-        self.assertFalse(a.gps.has_fix())
-
-    def test_pending_uart_diagnostic(self):
-        self.app.gps.sleep()
-        self.uart.any.return_value = 1
-        self.app.gps.poll()
-        self.assertIn("data pending while asleep", self.output.getvalue())
-        self.uart.read.assert_not_called()
+        self.assertEqual(a.LORA_FREQUENCY_MHZ, 434.0)
+        self.assertEqual(a.LORA_TX_DBM_EFFECTIVE, 17)
+        self.assertEqual(a.lora._kw["tx_power"], 17)
+        self.assertEqual(a.FW_TAG, "survey-3")
 
     def test_channel_and_packet_levels(self):
         a = self.app

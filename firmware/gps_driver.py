@@ -91,6 +91,30 @@ _UBX_GPS_SLEEP = bytes([
     0x4D, 0x3B,               # Checksum
 ])
 
+# DISABLED (hardware test finding, not a guess): the packet above is
+# correctly formed per the u-blox 6 spec and its checksum was
+# independently re-derived and verified - but testing this specific
+# module showed it does not honor it at all. The "data pending while
+# asleep" diagnostic in poll() fired continuously and immediately after
+# every sleep() call, and the PPS/blue LED never stopped blinking -
+# both say plainly that the module kept running normally the whole
+# time. Worse than a harmless no-op: a live session with 16 satellites
+# in view (an excellent number - should lock in well under a minute
+# normally) still had no fix after nearly 9 minutes, far worse than
+# this project's own pre-PSM baseline. The likely cause is that sleep()
+# and wake() both write raw, unexpected bytes into the module's UART
+# RX line while it's mid-acquisition, which this module's firmware
+# appears to not be parsing as the intended command at all - plausibly
+# desyncing whatever framing/parsing state it's in rather than doing
+# nothing. Until that's actually understood (e.g. confirming this exact
+# module's firmware implements PMREQ, or testing it in total isolation
+# outside the full app), sleep()/wake() are no-ops below, and GPS stays
+# continuously listening - the behavior already field-verified to work
+# reliably across this whole project. Flip this to True to re-enable
+# once the module-side question is actually resolved; nothing else
+# needs to change when that happens.
+GPS_PSM_ENABLED = False
+
 
 class GPSReader:
     def __init__(self, uart):
@@ -281,7 +305,15 @@ class GPSReader:
         invalidates any cached fix immediately - once asleep, no new fix
         is coming until wake() is called, and there's no reason to wait
         for has_fix()'s own staleness timeout to eventually notice that
-        on its own when we already know it for certain right now."""
+        on its own when we already know it for certain right now.
+
+        No-op while GPS_PSM_ENABLED is False - see that constant's
+        comment for why. self.asleep is NEVER set True in that state,
+        so poll() keeps draining normally and the cached fix is left
+        alone - this intentionally reverts to the always-listening
+        behavior that was field-verified to work before PSM existed."""
+        if not GPS_PSM_ENABLED:
+            return
         print("[GPS] sleep() - sending UBX-RXM-PMREQ, asleep=True")
         self.uart.write(_UBX_GPS_SLEEP)
         self.asleep = True
@@ -295,7 +327,13 @@ class GPSReader:
         Doesn't block waiting for the module to be fully ready - the
         caller's own fix-acquisition loop (acquire_gps_fix_interactive()
         in main.py) already polls patiently and tolerates a warm/cold
-        start taking real time, so there's nothing extra to do here."""
+        start taking real time, so there's nothing extra to do here.
+
+        No-op while GPS_PSM_ENABLED is False, for the same reason as
+        sleep() above - there's nothing to wake up from if sleep()
+        never actually put anything to sleep."""
+        if not GPS_PSM_ENABLED:
+            return
         print("[GPS] wake() - sending wake bytes, asleep=False")
         self.uart.write(b'\xFF\xFF')
         self.asleep = False

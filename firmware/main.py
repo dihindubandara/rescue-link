@@ -85,10 +85,28 @@ import survey
 
 NODE_ID = "NODE1"   # change to "NODE2" etc. on the other node(s)
 FIRMWARE_VERSION = "1.0"
-LORA_FREQUENCY_MHZ = 433.0   # single source of truth - also used when
+LORA_FREQUENCY_MHZ = 434.0    # single source of truth - also used when
                               # constructing `lora` below, and shown on
                               # the Settings > Device Info screen, so the
                               # two can't silently drift out of sync.
+                              # With the 125 kHz channel this occupies
+                              # 433.9375-434.0625 MHz: inside the 433.05-434.79
+                              # MHz allocation TRCSL quoted 23 dBm for. It is
+                              # NOT entirely inside the narrower 434.040-434.790
+                              # MHz non-specific-SRD band (10 mW), so keep to
+                              # the LPWAN basis of the reply. Both nodes must
+                              # use the same value or they will not hear each other.
+# Conducted output power. Setting only (SX1278 PA_BOOST register), NOT a
+# measured figure. TRCSL's written reply gives 23 dBm (200 mW) as the maximum
+# transmit power for 433.05-434.79 MHz with no further approval needed. 17 dBm
+# is the most this module can produce, so the EIRP is 17 dBm plus the antenna
+# gain in dBi: about 19 dBm (79 mW) with the stock ~2 dBi whip. Keep the
+# antenna gain at or below about 6 dBi, or lower the power, so that the EIRP
+# stays at or below 23 dBm. LORA_TX_POWER_LIMIT_DBM is the hard ceiling the
+# firmware will ever apply, so raising the power takes a deliberate second edit.
+LORA_TX_POWER_DBM = 17
+LORA_TX_POWER_LIMIT_DBM = 17
+LORA_TX_DBM_EFFECTIVE = min(LORA_TX_POWER_DBM, LORA_TX_POWER_LIMIT_DBM)
 
 # ---------------------------------------------------------------- SETTINGS PERSISTENCE
 # Deliberately placed here, before the HARDWARE section below, rather than
@@ -232,7 +250,8 @@ _lora_cs = Pin(17, Pin.OUT, value=1)
 _lora_reset = Pin(22, Pin.OUT, value=1)
 _lora_dio0 = Pin(26, Pin.IN)
 lora = SimpleLoRa(_lora_spi, _lora_cs, _lora_reset, _lora_dio0,
-                   frequency=LORA_FREQUENCY_MHZ, tx_power=17, sync_word=0x12)
+                   frequency=LORA_FREQUENCY_MHZ, tx_power=LORA_TX_DBM_EFFECTIVE,
+                   sync_word=0x12)
 # NOTE: frequency, sync_word, spreading_factor, bandwidth, coding_rate all
 # default identically in lora_driver.py, and Node 2 runs an unmodified
 # copy of this file (only NODE_ID differs) - so both nodes match
@@ -466,7 +485,9 @@ _rx_rssi_raw = None  # raw RegPktRssiValue / RegPktSnrValue bytes of the packet
 _rx_snr_raw = None   # drain_lora_rx() last handed on (survey logs keep raw bytes)
 _survey_active = False   # True only while a survey run is executing
 _survey_q = []           # queued SVY/SVA packets: (tag, fields, rssi_raw, snr_raw, t_rx)
-FW_TAG = "survey-1"      # written into every survey log so data can be tied to a build
+FW_TAG = "survey-3"      # written into every survey log so data can be tied to a build
+                         # (survey-1: 433.0 MHz/17 dBm on 9 Dec, then 434.375 MHz/6 dBm;
+                         #  survey-2: 434.375 MHz/17 dBm; survey-3: 434.000 MHz/17 dBm)
                      # Used by Settings > Device Info. Per-message RSSI is
                      # tracked separately in each history entry's own dict.
 
@@ -1681,7 +1702,7 @@ def _device_info_lines():
             pass
     return [
         "Node ID: " + NODE_ID,
-        "LoRa: %.1f MHz" % LORA_FREQUENCY_MHZ,
+        "%.3fMHz %ddBm" % (LORA_FREQUENCY_MHZ, LORA_TX_DBM_EFFECTIVE),
         "RSSI: " + rssi_str,
         "SNR: " + snr_str,
         "Noise: " + noise_str,
@@ -1849,7 +1870,8 @@ def _survey_save(role, res, run, loc, n, period_ms):
     st = res['stats']
     pairs = [("run", run), ("node", NODE_ID), ("role", role), ("loc", loc),
              ("n", n), ("period_ms", period_ms), ("probe_len", survey.PROBE_LEN),
-             ("done", 1 if res['done'] else 0), ("fw", FW_TAG)]
+             ("done", 1 if res['done'] else 0), ("fw", FW_TAG),
+             ("ver", FIRMWARE_VERSION)]
     for k in ('freq_mhz', 'bw_hz', 'sf', 'cr', 'tx_dbm', 'preamble'):
         pairs.append((k, cfg.get(k, "")))
     for k in ('sync', 'cfg1', 'cfg2', 'cfg3', 'pa', 'pa_dac', 'lna'):

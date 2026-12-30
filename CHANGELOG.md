@@ -1,8 +1,12 @@
 # Development history
 
-## Stage 07 · Two-node LoRa surveys
+## v0.7.0 · Stage 07 · Two-node LoRa surveys
 
-### main19.py · First archived survey build
+### Latest · Stable working snapshot
+
+Move both nodes to 434.000 MHz with an explicit 17 dBm software ceiling. Show the requested frequency and power in Device Info. Label logs `survey-3` and add the application version to run metadata. Keep the GPS receiver listening continuously after the sleep experiment.
+
+### [main19.py](https://github.com/dihindubandara/rescue-link/tree/ff962ff4ff8ce83967ec72efa43255ec831db3cb) · First archived survey build
 
 Add Settings → Survey, numbered probes, survey acknowledgements, packet and channel register logging, and a two-log desktop analyzer. Keep survey traffic separate from the inbox. Change the missing-ACK display to “Not Confirmed” because a reply can be lost after delivery. This snapshot requests 433 MHz at 17 dBm and labels logs `survey-1`.
 

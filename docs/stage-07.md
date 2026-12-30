@@ -4,9 +4,11 @@
 
 ## Reproduce the snapshot
 
-**main19.py · survey-1 · 433 MHz**
+**Latest · survey-3 · 434 MHz**
 
-This checkout uses main19.py, gps_driver4.py and lora_driver4.py from Older Versions under their import names. Pairings follow the earlier GPS driver and the raw register methods required by the survey code. The archive has no exact deployment manifest. Only Latest contains survey.py, survey_analyze.py and their two original tests. Those files are shared here unchanged.
+The seven Pico modules, desktop analyzer and two original survey test scripts come directly from the Latest folder. Their contents are unchanged. The project remains under development. The stable label identifies the working copy supplied by the author.
+
+The earlier main19.py snapshot requests 433 MHz. This build requests 434 MHz and explicitly passes 17 dBm to the radio driver, overriding its 6 dBm default. The application caps its request at 17 dBm. These settings do not establish actual radiated power. Keep both boards on the same build.
 
 See the [survey procedure](survey.md) and [revision history](../CHANGELOG.md). The [checksum manifest](stage-07.sha256) covers all ten original files. Keep the tools and tests on the desktop.
 
@@ -61,7 +63,7 @@ On SOS success the screen shows “SOS SENT”. On failure it shows “No ACK Re
 
 ## Radio and packet format
 
-The application requests 433 MHz, 17 dBm and sync word 0x12. The driver defaults to 125 kHz bandwidth, SF7, coding rate 4/5, an eight-symbol preamble, explicit headers and CRC. These are software settings. No output power or range was measured here.
+The application requests 434 MHz, 17 dBm and sync word 0x12. The driver defaults to 125 kHz bandwidth, SF7, coding rate 4/5, an eight-symbol preamble, explicit headers and CRC. These are software settings. No output power or range was measured here.
 
 At startup the driver checks the version register for 0x12. The application switches to continuous reception. A high DIO0 prompts a flag check. The driver discards CRC errors and requires RxDone before reading the FIFO. For outgoing packets the driver waits for TxDone with a nominal two-second timeout. The application returns to receive mode and waits for a numeric ACK after successful transmission.
 
@@ -116,11 +118,9 @@ The event loop calls `gps.poll()` while waiting for input. The idle loop also po
 
 A void GPRMC sentence clears the fix. At an age of 10,000 ms, `has_fix()` rejects even a retained coordinate pair. GPGSV counts satellites in view independently. When the receiver provides timing data, live packets can include the fix time in Sri Lanka local time (UTC+05:30). Saved slots contain coordinates only.
 
-### GPS sleep experiment
+### GPS power management
 
-After self-test the application requests sleep. A search sends wake bytes, captures the fix and time together, then requests sleep again on success or cancellation. The driver clears the cached fix and stops parsing while marked asleep. This can leave the menu showing no fix immediately after a successful search.
-
-The project’s later hardware notes report continued UART traffic despite the sleep request. The software flag cannot confirm receiver standby or reduced power consumption. The archived build retains these commands for reproducibility.
+The driver sets `GPS_PSM_ENABLED = False`. The application still calls wake and sleep, but the driver returns without sending either command. The project notes report that the module kept transmitting after sleep requests. The stable build continues to poll for fixes between searches. No power saving is assumed.
 
 ## Saving and sending
 

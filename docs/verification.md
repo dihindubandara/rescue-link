@@ -14,7 +14,7 @@ The [runner](../tools/check.py) checks SHA-256 digests and syntax for the ten ar
 
 | Suite | Expected result | Coverage |
 | --- | --- | --- |
-| [Application](../tests/test_stage07.py) | 65 tests pass | Mocked Pico peripherals, two-node messaging, GPS, survey routing, cancellation, radio recovery and low storage |
+| [Application](../tests/test_stage07.py) | 64 tests pass | Mocked Pico peripherals, two-node messaging, GPS, survey routing, cancellation, radio recovery and low storage |
 | [Survey engine](../tests/test_survey.py) | ALL SURVEY TESTS PASSED | Ten tests covering timing, losses, duplicates, interrupted runs and CSV output |
 | [Analysis](../tests/test_analyze.py) | ANALYSIS TESTS PASSED | Compare merged results with simulated deliveries, including a silent receiver, missing logs and a radio mismatch |
 

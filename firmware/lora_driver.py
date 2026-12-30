@@ -120,7 +120,10 @@ class SimpleLoRa:
             time.sleep_ms(50)
 
         self.sleep()
-        self.set_frequency(self._kw.get('frequency', 433.0))
+        # Defaults are the conservative project settings (inside the 433.05-434.79
+        # MHz allocation, ~6 mW EIRP with the stock antenna); main.py passes both
+        # explicitly. Do not raise the power default without TRCSL clearance.
+        self.set_frequency(self._kw.get('frequency', 434.0))
         self.set_bandwidth(self._kw.get('bandwidth', 125000))
         self.set_spreading_factor(self._kw.get('spreading_factor', 7))
         self.set_coding_rate(self._kw.get('coding_rate', 5))
@@ -128,7 +131,7 @@ class SimpleLoRa:
         self.set_crc(self._kw.get('crc', True))
         self._write(REG_LNA, self._read(REG_LNA) | 0x03)   # LNA boost
         self._write(REG_MODEM_CONFIG_3, 0x04)               # auto AGC ON (fixed)
-        self.set_tx_power(self._kw.get('tx_power', 17))
+        self.set_tx_power(self._kw.get('tx_power', 6))
         self.set_implicit(self._kw.get('implicit', False))
         self.set_sync_word(self._kw.get('sync_word', 0x12))   # private, not public LoRaWAN
         self._write(REG_FIFO_TX_BASE_ADDR, TX_BASE_ADDR)

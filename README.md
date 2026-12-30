@@ -5,7 +5,7 @@ Raspberry Pi Pico · MicroPython · Individual Design Project, General Sir John 
 
 RescueLink explores how people can exchange short messages and locations when cellular service and internet access are unavailable. The project grew out of Dihindu Bandara’s experience of a prolonged blackout in Kandy during Cyclone Ditwah.
 
-**Ongoing project** · main19.py · survey-1 · 433 MHz
+**Ongoing project** · Latest · survey-3 · 434 MHz
 
 When a sender gets no reply, did the message fail to arrive, or did the reply get lost? RescueLink’s survey mode records both sides of a LoRa exchange. The receiver logs the probes it heard. The transmitter logs the acknowledgements it received. Matching the two logs separates forward delivery from round-trip success.
 
