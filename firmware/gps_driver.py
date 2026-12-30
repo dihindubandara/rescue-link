@@ -259,6 +259,15 @@ class GPSReader:
             # past it avoids even that small amount of UART bus traffic
             # on every single main-loop tick while GPS is deliberately
             # powered down for the session.
+            #
+            # DIAGNOSTIC: if bytes are actually sitting here anyway, the
+            # physical module did NOT honor sleep() - it's still
+            # transmitting normally despite believing it's asleep.
+            # Logged only, behavior unchanged (still discarded below) -
+            # this is purely to make that situation visible in the
+            # Thonny shell rather than silently invisible.
+            if self.uart.any():
+                print("[GPS] WARNING: data pending while asleep - module may not have honored sleep()")
             return
         for line in self._poll_lines():
             if line.startswith(b"$GPRMC"):
@@ -273,6 +282,7 @@ class GPSReader:
         is coming until wake() is called, and there's no reason to wait
         for has_fix()'s own staleness timeout to eventually notice that
         on its own when we already know it for certain right now."""
+        print("[GPS] sleep() - sending UBX-RXM-PMREQ, asleep=True")
         self.uart.write(_UBX_GPS_SLEEP)
         self.asleep = True
         self._invalidate_fix()
@@ -286,6 +296,7 @@ class GPSReader:
         caller's own fix-acquisition loop (acquire_gps_fix_interactive()
         in main.py) already polls patiently and tolerates a warm/cold
         start taking real time, so there's nothing extra to do here."""
+        print("[GPS] wake() - sending wake bytes, asleep=False")
         self.uart.write(b'\xFF\xFF')
         self.asleep = False
 

@@ -507,6 +507,13 @@ class Stage06(unittest.TestCase):
         self.assertEqual(a.acquire_gps_fix_interactive(), (7.5, 80.25, "01/01 01:30 LKT"))
         self.assertFalse(a.gps.has_fix())
 
+    def test_pending_uart_diagnostic(self):
+        self.app.gps.sleep()
+        self.uart.any.return_value = 1
+        self.app.gps.poll()
+        self.assertIn("data pending while asleep", self.output.getvalue())
+        self.uart.read.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

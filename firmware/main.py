@@ -840,7 +840,7 @@ def menu_inbox():
             summary = _summarize_incoming(entry)
             # Blank row after the "From <node>" line, message content
             # starts on row 3 - matches the spacing used elsewhere.
-            render_text_screen(["From " + entry['from'], ""] + summary, "SEL=del BACK")
+            render_text_screen(["From " + entry['from'], ""] + summary, "SEL=delete BACK")
             deleted = False
             while True:
                 # FIX (field testing): previously hand-rolled this loop with
@@ -888,7 +888,7 @@ def menu_inbox():
                         break
                     elif confirm_ev == 'sos':
                         trigger_sos()
-                render_text_screen(["From " + entry['from'], ""] + summary, "SEL=del BACK")
+                render_text_screen(["From " + entry['from'], ""] + summary, "SEL=delete BACK")
             if deleted:
                 idx = 0   # list composition just changed - simplest safe
                            # reset rather than trying to preserve position

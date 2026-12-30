@@ -2,7 +2,11 @@
 
 ## Stage 06 · Device settings and diagnostics
 
-### main15.py · GPS sleep experiment
+### main16.py · UART diagnostics and inbox labels
+
+Log GPS commands and pending UART data during requested sleep. Expand the inbox detail prompt to SEL=delete BACK.
+
+### [main15.py](https://github.com/dihindubandara/rescue-link/tree/8ef4c999b1020f907263d05206e1121060ea2bce) · GPS sleep experiment
 
 Request wake before acquisition and sleep on exit. Capture the timestamp alongside coordinates before clearing the fix.
 
