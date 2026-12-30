@@ -370,6 +370,40 @@ class Stage05(unittest.TestCase):
             a.blind_morse_mode()
             send.assert_called_once_with("TYPE:MOR|MSG:A")
 
+    def test_morse_from_idle(self):
+        a = self.app
+        with patch.object(a, "poll_events", return_value=["morse_long"]), \
+                patch.object(a, "blind_morse_mode") as mode:
+            a.enter_sleep_mode()
+            mode.assert_called_once()
+
+    def test_shared_wait_enters_and_exits_morse_once(self):
+        a = self.app
+        self.uart.any.return_value = 0
+        with patch.object(a, "poll_events", side_effect=[["morse_long"], ["morse_long"]]), \
+                patch.object(a, "_blind_morse_loop", wraps=a._blind_morse_loop) as loop:
+            self.assertEqual(a.wait_for_event(), "redraw")
+            loop.assert_called_once()
+            self.assertFalse(a._in_blind_morse)
+
+    def test_morse_guard_cleared_after_timeout(self):
+        a = self.app
+        with patch.object(a, "wait_menu_event", side_effect=a.GoHome):
+            with self.assertRaises(a.GoHome):
+                a.blind_morse_mode()
+        self.assertFalse(a._in_blind_morse)
+
+    def test_shared_wait_sos_priority(self):
+        a = self.app
+        self.uart.any.return_value = 0
+        with patch.object(a, "poll_events", return_value=["morse_long", "sos"]), \
+                patch.object(a, "blind_morse_mode") as mode:
+            self.assertEqual(a.wait_for_event(), "sos")
+            mode.assert_not_called()
+
+    def test_custom_punctuation(self):
+        self.assertTrue(set("+-/:?!").issubset(self.app.CHARSET))
+
 
 if __name__ == "__main__":
     unittest.main()

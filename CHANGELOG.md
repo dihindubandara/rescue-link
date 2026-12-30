@@ -2,7 +2,11 @@
 
 ## Stage 05 · Controls and accessibility
 
-### main9.py · Encoder and SOS wake-up
+### main10.py · Blind Morse shortcuts
+
+Handle a long MORSE press in shared event waits and during idle. Guard against nested sessions, expand custom punctuation and show inbox capacity.
+
+### [main9.py](https://github.com/dihindubandara/rescue-link/tree/28ebcb849dd71b3d17a84821430748f7f1c17b7e) · Encoder and SOS wake-up
 
 Track both quadrature signals on rising and falling edges. Count two signed transitions per navigation event and process SOS when it wakes the display.
 

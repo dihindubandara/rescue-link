@@ -246,7 +246,7 @@ def _encoder_isr(pin):
 encoder_clk.irq(trigger=Pin.IRQ_RISING | Pin.IRQ_FALLING, handler=_encoder_isr)
 encoder_dt.irq(trigger=Pin.IRQ_RISING | Pin.IRQ_FALLING, handler=_encoder_isr)
 
-CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ."
+CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .+-/:?!"
 
 # ---------------------------------------------------------------- TIMING CONSTANTS
 
@@ -376,6 +376,9 @@ def led_heartbeat():
 
 # ---------------------------------------------------------------- RADIO TRANSMIT + RECEIVE
 
+_in_blind_morse = False    # guards against wait_for_event() re-entering blind_morse_mode()
+                            # via its own internal "hold MORSE=exit" gesture - see both
+                            # blind_morse_mode() and wait_for_event() for the full story.
 _lora_ready = False       # set True by _check_lora() once begin() genuinely succeeds
 _msg_seq = 0               # per-node outgoing message counter, used as the ACK-matching ID
 _ack_seen = set()          # IDs of our own messages that a real ACK has arrived for
@@ -631,7 +634,13 @@ def show_incoming_message(entry):
                 led_red.value(0)
                 last_beep = time.ticks_ms()
             time.sleep_ms(20)
-        message_flash("Acknowledged", delay_ms=3000)
+        # Renamed from "Acknowledged" - that word was already doing
+        # double duty for the protocol-level ACK elsewhere in this
+        # firmware (see send_over_radio()/wait_for_ack()), and reusing
+        # it here for a manual UI dismiss risked being read as "the
+        # automatic ACK just happened," when that ACK actually went out
+        # much earlier, automatically, with no user action at all.
+        message_flash("SOS Dismissed", delay_ms=3000)
         return
 
     # Regular incoming message - auto-dismisses after a while if nobody's
@@ -639,7 +648,9 @@ def show_incoming_message(entry):
     # notification indefinitely if left unattended.
     INCOMING_MSG_TIMEOUT_MS = 15_000
     summary = _summarize_incoming(msg_type, text)
-    render_text_screen(["Msg from " + from_node] + summary, "SEND=dismiss")
+    # Blank row after the sender line, matching the spacing already used
+    # in the Inbox detail view for the same content.
+    render_text_screen(["Msg from " + from_node, ""] + summary, "SEND=dismiss")
     beep(morse.CONFIRM_FREQ, 150)
     led_pulse(led_green, 150)
     start = time.ticks_ms()
@@ -649,7 +660,7 @@ def show_incoming_message(entry):
         gps.poll()
         if 'sos' in evs:
             trigger_sos()
-            render_text_screen(["Msg from " + from_node] + summary, "SEND=dismiss")
+            render_text_screen(["Msg from " + from_node, ""] + summary, "SEND=dismiss")
             start = time.ticks_ms()   # give a fresh 15s to read it after handling SOS
         elif 'transmit' in evs:
             break
@@ -678,7 +689,11 @@ def menu_inbox():
             unread_mark = "*" if not h.get('read') else " "
             sos_mark = "!" if h['type'] == 'SOS' else " "
             items.append("%s%s%s %s" % (unread_mark, sos_mark, h['from'], age_str))
-        render_menu("Inbox (%d)" % len(ordered), items, idx, "SEL=view BACK=exit")
+        # Shows current count against the cap so the user knows they're
+        # near the limit - once full, the oldest entry is silently
+        # dropped to make room for each new one (see MAX_HISTORY), which
+        # is otherwise invisible from inside this screen.
+        render_menu("Inbox (%d/%d)" % (len(ordered), MAX_HISTORY), items, idx, "SEL=view BACK=exit")
         ev = wait_menu_event()
         if ev == 'up':
             idx = (idx - 1) % len(ordered)
@@ -754,7 +769,18 @@ def wait_for_event(timeout_ms=None):
     UART (a fix acquired while composing a message isn't lost), and
     continuously drains incoming LoRa packets - an incoming message
     interrupts whatever screen is active, same principle as SOS, but SOS
-    itself always takes priority over showing an incoming message."""
+    itself always takes priority over showing an incoming message.
+
+    Blind Morse Mode (MORSE held >=1.5s) is also intercepted here, for
+    the same reason SOS is: it must be reachable from literally any
+    screen, not just the main menu. The mode exists specifically for a
+    damaged/unreadable display, and a user in that situation has no way
+    to first navigate back out of whatever submenu they're in to reach
+    the one place that used to offer it. Handled centrally here (instead
+    of adding a case to every submenu) so every screen gets it for free.
+    Guarded by _in_blind_morse so this doesn't recursively re-launch a
+    nested session when blind_morse_mode() sees its OWN "hold MORSE
+    again = exit" gesture."""
     start = time.ticks_ms()
     last_heartbeat = start
     while True:
@@ -763,6 +789,9 @@ def wait_for_event(timeout_ms=None):
         drain_lora_rx()
         if 'sos' in evs:
             return 'sos'
+        if 'morse_long' in evs and not _in_blind_morse:
+            blind_morse_mode()
+            return 'redraw'
         if _pending_incoming:
             show_incoming_message(_pending_incoming.pop(0))
             return 'redraw'   # let the caller's own loop redraw its screen fresh,
@@ -1043,6 +1072,7 @@ def blind_morse_mode():
              green while transmitting, per project feedback)
     Hold MORSE again = exit without sending
     """
+    global _in_blind_morse
     symbol_buf, message = "", ""
     render_text_screen(["BLIND MORSE MODE", "(buzzer only)", "", "Hold MORSE=exit"])
     # Confirm "ready to enter Morse" via LEDs + buzzer, since this is the
@@ -1053,6 +1083,15 @@ def blind_morse_mode():
     # worth adding to the one mode meant to stay as simple as possible.
     led_pulse(led_green, 150)
     beep_ready()
+    _in_blind_morse = True   # tell wait_for_event() not to auto-launch a NESTED blind
+                              # mode session when it sees our own "hold MORSE=exit" event
+    try:
+        _blind_morse_loop(symbol_buf, message)
+    finally:
+        _in_blind_morse = False   # always clear, even if a 3-min GoHome fires mid-mode
+
+
+def _blind_morse_loop(symbol_buf, message):
     while True:
         ev = wait_menu_event()
         if ev == 'up':
@@ -1209,7 +1248,10 @@ def menu_location():
     items = ["Send Live GPS", "Send Saved Loc", "Save Location"]
     while True:
         gps_status = "OK" if gps.has_fix() else "no fix"
-        render_menu("Location [%s]" % gps_status, items, idx, "SEL/SEND=go BACK")
+        # No space before "[" - "Location [no fix]" is 17 chars (one over
+        # the 16-char row limit), which silently clipped the closing "]".
+        # "Location[no fix]" is exactly 16.
+        render_menu("Location[%s]" % gps_status, items, idx, "SEL/SEND=go BACK")
         ev = wait_menu_event()
         if ev == 'up':
             idx = (idx - 1) % len(items)
@@ -1263,6 +1305,13 @@ def enter_sleep_mode():
             oled.poweron()
             if 'sos' in evs:
                 trigger_sos()
+            elif 'morse_long' in evs:
+                # Same swallow-bug pattern as the SOS fix above, same
+                # fix: don't just wake and discard the event - a user
+                # reaching for the device specifically because the
+                # display is damaged is exactly the user who can't see
+                # well enough to press MORSE a second time once awake.
+                blind_morse_mode()
             break
         gps.poll()
         drain_lora_rx()
@@ -1303,8 +1352,9 @@ def main_menu():
             trigger_sos()
         elif ev == 'morse_short':
             menu_morse_compose()
-        elif ev == 'morse_long':
-            blind_morse_mode()
+        # NOTE: no 'morse_long' case needed here anymore - wait_for_event()
+        # now intercepts it centrally (see its docstring) so Blind Morse
+        # Mode is reachable from every screen, not just this one.
         elif ev == 'select':
             if idx == 0:
                 menu_messages()

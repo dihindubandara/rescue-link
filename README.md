@@ -12,7 +12,7 @@ Stage 05 focuses on the controls a user needs when the screen is hard to read. T
 
 ## Try Morse input
 
-Start at the main menu. Hold MORSE for at least 1.5 seconds, then release it to enter Blind Morse mode. The green LED and ready tone signal entry.
+Start at the main menu, in a submenu using the shared input loop, or with the display idle. Hold MORSE for at least 1.5 seconds, then release it to enter Blind Morse mode. The green LED and ready tone signal entry.
 
 | Action | Result |
 | --- | --- |
