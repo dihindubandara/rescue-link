@@ -1,8 +1,14 @@
 # Development history
 
+## Stage 05 · Controls and accessibility
+
+### main9.py · Encoder and SOS wake-up
+
+Track both quadrature signals on rising and falling edges. Count two signed transitions per navigation event and process SOS when it wakes the display.
+
 ## v0.4.0 · Stage 04 · Two-way LoRa messaging
 
-### main8.py · Reception during alerts
+### [main8.py](https://github.com/dihindubandara/rescue-link/tree/v0.4.0) · Reception during alerts
 
 Poll the radio and GPS during normal popups, SOS alerts and inbox detail views. Sound the error tone on failed SOS attempts and confirm custom character selection audibly.
 

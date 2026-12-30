@@ -1,4 +1,4 @@
-"""Desktop checks for the archived Stage 04 build. No Pico required."""
+"""Desktop checks for the archived Stage 05 build. No Pico required."""
 import importlib.util
 import io
 import sys
@@ -48,7 +48,7 @@ def boot(display_failures=0):
         return load("main")
 
 
-class Stage04(unittest.TestCase):
+class Stage05(unittest.TestCase):
     def setUp(self):
         self.output = io.StringIO()
         self.enterContext(redirect_stdout(self.output))
@@ -320,6 +320,56 @@ class Stage04(unittest.TestCase):
                 a.show_incoming_message({"type": kind, "from": "NODE2", "text": "MSG:Hi"})
             a.lora.send.assert_called_once_with("ACK:7|FROM:NODE1")
             a.lora.send.reset_mock()
+
+
+    def rotate(self, states):
+        a = self.app
+        a._enc_last_state = 0
+        a.encoder_clk = MagicMock()
+        a.encoder_dt = MagicMock()
+        for state in states:
+            a.encoder_clk.value.return_value = state >> 1
+            a.encoder_dt.value.return_value = state & 1
+            a._encoder_isr(None)
+        return a.poll_events()
+
+    def test_rotation_both_directions(self):
+        self.assertEqual(self.rotate([2, 3]), ["up"])
+        self.assertEqual(self.rotate([1, 3]), ["down"])
+
+    def test_rotation_reversal_and_invalid_jump(self):
+        self.assertEqual(self.rotate([2, 0, 3, 0]), [])
+        self.assertEqual(self.app._enc_accum, 0)
+
+    def test_inverted_encoder(self):
+        self.app.ENCODER_DIRECTION_INVERTED = True
+        self.assertEqual(self.rotate([2, 3]), ["down"])
+
+    def test_sos_wakes_and_triggers(self):
+        a = self.app
+        with patch.object(a, "poll_events", return_value=["sos"]), \
+                patch.object(a, "trigger_sos") as sos:
+            a.enter_sleep_mode()
+            sos.assert_called_once()
+            a.oled.poweron.assert_called()
+
+    def test_morse_release_threshold(self):
+        a = self.app
+        button = a.BUTTONS["morse"] = MagicMock()
+        for duration, event in [(1499, "morse_short"), (1500, "morse_long")]:
+            button.value.return_value = 0
+            self.assertEqual(a.poll_events(), [])
+            a.time.sleep_ms(duration)
+            button.value.return_value = 1
+            self.assertEqual(a.poll_events(), [event])
+
+    def test_blind_morse_compose_and_send(self):
+        a = self.app
+        with patch.object(a, "wait_menu_event", side_effect=["up", "down", "select", "transmit"]), \
+                patch.object(a, "send_over_radio") as send:
+            a.blind_morse_mode()
+            send.assert_called_once_with("TYPE:MOR|MSG:A")
+
 
 if __name__ == "__main__":
     unittest.main()

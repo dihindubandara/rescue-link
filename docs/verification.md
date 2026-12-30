@@ -1,28 +1,29 @@
-# Stage 04 · Verification
+# Stage 05 · Verification
 
-[Overview](../README.md) · [Two-node guide](stage-04.md) · [Revision history](../CHANGELOG.md)
+[Overview](../README.md) · [Controls guide](stage-05.md) · [Revision history](../CHANGELOG.md)
 
 ## Repeat the desktop checks
 
-Run from the repository root with Python 3.11 or newer. The second command verifies the [firmware manifest](stage-04.sha256) on systems with sha256sum.
+Run from the repository root with Python 3.11 or newer. The second command verifies the [firmware manifest](stage-05.sha256) on systems with sha256sum.
 
 ```sh
-python -B tests/test_stage04.py -v
-sha256sum -c docs/stage-04.sha256
+python -B tests/test_stage05.py -v
+sha256sum -c docs/stage-05.sha256
 ```
 
 | Historical source | Tests passed | Revision focus |
 | --- | ---: | --- |
-| main5.py | 29 | Two-way radio and inbox |
-| main6.py | 30 | Separate message identifiers |
-| main7.py | 31 | OLED feedback |
-| main8.py | 32 | Reception during alerts |
+| main9.py | 38 | Encoder and SOS wake-up |
 
 Each count belongs to the test suite in that revision. The suites share tests, so the counts are not cumulative. Run the suite from the desired commit.
 
-## What the tests establish
+## Interface checks
 
-The [desktop suite](../tests/test_stage04.py) loads two copies of the application and sets the second node ID in memory. A simulated link passes outgoing bytes into the peer packet handler and queues replies for the sender. Separate driver checks exercise register logic with simulated inputs. The test harness substitutes the clock, peripherals and display, and uses temporary storage.
+The tests feed encoder states and button releases into the application. They exercise both directions, reversed wiring configuration, contact reversal, invalid jumps, SOS wake-up and the 1,499 versus 1,500 ms MORSE boundary. A scripted dot and dash decode to A before SEND.
+
+## Messaging and GPS regression checks
+
+The [desktop suite](../tests/test_stage05.py) loads two copies of the application and sets the second node ID in memory. A simulated link passes outgoing bytes into the peer packet handler and queues replies for the sender. Separate driver checks exercise register logic with simulated inputs. The test harness substitutes the clock, peripherals and display, and uses temporary storage.
 
 - A text message reaches the peer history. Its automatic ACK completes the send without creating an inbox entry on the sender.
 - Dropping only the ACK leaves the original message in the receiver history while the sender reports failure.
@@ -32,6 +33,10 @@ The [desktop suite](../tests/test_stage04.py) loads two copies of the applicatio
 
 ## Physical checks still required
 
+- [ ] Turn the encoder slowly and quickly. Compare menu movement with physical detents in both directions.
+- [ ] With the screen idle, verify the wake gesture on an isolated test setup with radio output simulated.
+- [ ] Enter, correct and cancel a Morse message using only the sound cues after startup. Record any ambiguous tones.
+- [ ] Check text clipping and readability on the actual OLED.
 - [ ] Confirm both node labels, radio startup and matching settings.
 - [ ] Exchange custom text in both directions. Compare the sender’s transmission number with the receiver’s reply.
 - [ ] Compare preset and custom text behavior. Record the actual response on both displays.

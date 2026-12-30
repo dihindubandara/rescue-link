@@ -1,14 +1,27 @@
 # RescueLink
 
-**Stage 04 · Two-way LoRa messaging**  
+**Stage 05 · Controls and accessibility**  
 Raspberry Pi Pico · MicroPython · Individual Design Project, General Sir John Kotelawala Defence University
 
 RescueLink explores how people can exchange short messages and locations when cellular service and internet access are unavailable. The project grew out of Dihindu Bandara’s experience of a prolonged blackout in Kandy during Cyclone Ditwah.
 
-Stage 04 replaces the simulated delivery result with a reply from a second node. Each Pico listens for messages, replies automatically and keeps the ten most recent entries in memory. Presets, custom text, Morse messages, SOS alerts and GPS locations share the radio link.
+Stage 05 focuses on the controls a user needs when the screen is hard to read. The encoder tracks both signals, and an SOS button release can wake the display and start the alert in a single action. The two-way LoRa protocol and saved GPS locations carry forward from [Stage 04](https://github.com/dihindubandara/rescue-link/tree/v0.4.0).
 
 > [!WARNING]
 > **Experimental firmware.** A radio acknowledgement does not establish that a person read the message or that help is on the way. A missing reply leaves delivery uncertain. Do not rely on this prototype in an emergency.
+
+## Try Morse input
+
+Start at the main menu. Hold MORSE for at least 1.5 seconds, then release it to enter Blind Morse mode. The green LED and ready tone signal entry.
+
+| Action | Result |
+| --- | --- |
+| Press UP, then DOWN | Enter a dot and a dash. Each has a distinct tone. |
+| Click the encoder | Decode `.-` as the letter A. |
+| Press SEND | Attempt to send `TYPE:MOR|MSG:A` and leave the mode. |
+| Hold and release MORSE again instead | Exit without sending. |
+
+The [controls guide](docs/stage-05.md) explains when the shortcut is available and how to interpret the cues. The interface still needs the OLED to initialize at boot.
 
 ## Follow a message
 
@@ -34,7 +47,7 @@ The sender uses MID for the transmission number and reserves ID for the preset c
 
 ## Run the prototype
 
-- [Setup and pin assignments](docs/stage-04.md) covers the Pico connections, boot checks and controls.
+- [Setup and pin assignments](docs/stage-05.md) covers the Pico connections, boot checks and controls.
 - [Verification](docs/verification.md) explains the desktop tests, bench checks and limitations.
 - [Development history](CHANGELOG.md) links the archived stages.
 

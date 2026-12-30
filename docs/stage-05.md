@@ -1,15 +1,35 @@
-# Stage 04 · Two-node guide
+# Stage 05 · Controls and accessibility
 
-[Overview](../README.md) · [Desktop and bench checks](verification.md) · [Stage 03](https://github.com/dihindubandara/rescue-link/tree/v0.3.0)
+[Overview](../README.md) · [Desktop and bench checks](verification.md) · [Stage 04](https://github.com/dihindubandara/rescue-link/tree/v0.4.0)
 
 ## Reproduce the snapshot
 
-This revision preserves `main8.py` as `main.py`. The historical driver pairing is inferred from the imports and APIs. `lora_driver1.py` is the first archived radio driver with modem settings, continuous reception and packet polling. `gps_driver1.py` provides the cached fix and named slots used here. Both are stored under the module names the application imports.
+This revision preserves `main9.py` as `main.py`. The driver pairing follows Stage 04 and is inferred from the imports and APIs. The archive does not record which binaries ran on each board. `lora_driver1.py` is the first archived radio driver with modem settings, continuous reception and packet polling. `gps_driver1.py` provides the cached fix and named slots used here. Both are stored under the module names the application imports.
 
 1. Start with the [desktop tests](verification.md) for a reproducible exchange without radio hardware.
 2. For a bench setup, use two MicroPython Picos with compatible SX1278 modules, antennas and the peripherals below. Back up each filesystem. Copy the five supporting modules from [firmware](../firmware/) to each board root.
 3. The archived source identifies NODE1. In a separate deployment copy for the second board, set `NODE_ID` to `"NODE2"`. Copy each board’s `main.py` last. Keep both boards on the same protocol revision.
 4. Verify the radio self-test on each board. Skipping an error with SEND leaves the radio unavailable. Use synthetic positions for demonstrations. Only operate where the selected radio settings are permitted.
+
+## Encoder and wake-up
+
+The encoder interrupt reads CLK and DT together. The transition table adds or subtracts one for a valid step and ignores a two-bit jump. Reversing direction before the threshold cancels partial progress. With the original direction setting, `00 → 10 → 11` emits UP and `00 → 01 → 11` emits DOWN. An encoder with a different number of transitions per detent may feel different.
+
+After 30 seconds at the main menu the OLED turns off. The Pico still polls inputs, GPS and radio traffic. An ordinary wake gesture is consumed. An SOS release powers the display and invokes the alert handler. An incoming message can also wake the display temporarily.
+
+## Blind Morse mode
+
+In this revision, enter from the active main menu. A long press during idle only wakes the screen.
+
+| Input | Effect in Blind Morse mode |
+| --- | --- |
+| UP / DOWN | Append a dot or dash with an audible cue. |
+| Encoder click | Decode the current symbol group. An invalid group triggers error tones and the red LED. |
+| BACK | Clear the pending group, or remove the last decoded character if the group is empty. |
+| SEND | Send decoded text if present, then exit. A pending group must be decoded first. |
+| Long MORSE | Leave without sending. |
+
+The three-minute menu inactivity limit also applies here. Blind Morse does not save an unfinished draft. This mode provides audio cues after startup. Usability with a physical device remains to be evaluated.
 
 ## Radio and packet format
 
@@ -26,7 +46,7 @@ At startup the driver checks the version register for 0x12. The application swit
 | SLOT, LAT, LON | Saved slot name where applicable and coordinates |
 | ACK | Number echoed by the receiving node |
 
-Earlier main5.py packets used ID twice for presets. The last value won, producing a nonnumeric reply such as ACK:MSG02. This revision uses MID for the transmission number. A preset payload can now carry ID:MSG02 independently. Do not mix the two formats. The OLED text “Message Not Sent” also appears if the receiver got the packet but the reply was lost. Check the peer inbox before interpreting that notice. The radio and GPS continue to be polled inside incoming alert and inbox detail loops. Blocking tones and screen delays can still postpone other work.
+Use the same revision on both nodes. MID identifies the transmission and ID identifies a preset such as MSG02. The OLED text “Message Not Sent” also appears if the receiver got the packet but the reply was lost. Check the peer inbox before interpreting that notice. The radio and GPS continue to be polled inside incoming alert and inbox detail loops. Blocking tones and screen delays can still postpone other work.
 
 ## Limits of the acknowledgement
 
@@ -46,7 +66,7 @@ A persistent alert means the firmware has not reached the normal self-test. Chec
 | Navigation | GP2 UP, GP3 DOWN, GP4 BACK | Internal pull-ups |
 | Actions | GP5 SEND, GP6 SOS, GP7 MORSE | Internal pull-ups |
 | Feedback | GP8 buzzer, GP9 red LED, GP10 green LED | PWM buzzer, digital indicators |
-| Encoder | GP11 CLK, GP12 DT, GP13 switch | Falling-edge interrupt on CLK |
+| Encoder | GP11 CLK, GP12 DT, GP13 switch | Both edges on CLK and DT |
 | SX1278 | GP16 MISO, GP17 CS, GP18 SCK, GP19 MOSI | SPI0, 5 MHz, mode 0 |
 | Radio control | GP22 reset, GP26 DIO0 | DIO0 signals packet arrival. The driver reads IRQ flags over SPI. |
 | NEO-6M | GP20 Pico TX → GPS RX, GP21 Pico RX ← GPS TX | UART1 at 9600 baud |

@@ -188,30 +188,63 @@ encoder_dt = Pin(12, Pin.IN, Pin.PULL_UP)
 encoder_sw = Pin(13, Pin.IN, Pin.PULL_UP)
 
 _rotation_queue = []
-_last_encoder_step_ms = 0
-MIN_STEP_INTERVAL_MS = 5
+
+# Full-cycle Gray-code quadrature decode. This replaces the earlier
+# single-edge (CLK-falling-only) + one-shot DT snapshot method, which
+# proved unreliable on real hardware (erratic skips/reversals/misses) -
+# any bounce on either line during the single sample instant produced a
+# wrong read with no way to tell it apart from a genuine turn.
+#
+# Method: track CLK+DT together as one 2-bit state on EVERY edge of
+# EITHER pin. _QUAD_TABLE maps (previous_state, new_state) -> {-1, 0, +1}.
+# A real KY-040 detent is a full 4-transition Gray-code cycle
+# (00->01->11->10->00 or the reverse); every entry in the table that
+# ISN'T part of a valid single-step sequence is 0, so a bounce-induced
+# "jump" between non-adjacent states contributes nothing rather than
+# being misread as a step or a direction flip. Only once the accumulator
+# reaches a full +-4 (one complete physical detent) is an 'up'/'down'
+# event actually queued, so partial/bounced sequences self-cancel
+# instead of leaking through as noise.
+_QUAD_TABLE = (
+     0, -1,  1,  0,
+     1,  0,  0, -1,
+    -1,  0,  0,  1,
+     0,  1, -1,  0,
+)
+_ENC_FULL_STEP = 2  # was 4 - this encoder unit completes a detent in
+                    # 2 valid Gray-code transitions, not 4. Confirmed
+                    # empirically on real hardware (2-click-per-step
+                    # behaviour with the old value of 4).
+
+# If turning the knob clockwise moves the wrong direction on your wiring,
+# flip this one flag rather than touching the decode logic itself.
+ENCODER_DIRECTION_INVERTED = False
+
+
+def _read_encoder_state():
+    return (encoder_clk.value() << 1) | encoder_dt.value()
+
+
+_enc_last_state = _read_encoder_state()
+_enc_accum = 0
 
 
 def _encoder_isr(pin):
-    global _last_encoder_step_ms
-    now = time.ticks_ms()
-    if time.ticks_diff(now, _last_encoder_step_ms) < MIN_STEP_INTERVAL_MS:
-        return   # too soon since the last accepted step - contact bounce, not a real turn
+    global _enc_last_state, _enc_accum
+    new_state = _read_encoder_state()
+    _enc_accum += _QUAD_TABLE[(_enc_last_state << 2) | new_state]
+    _enc_last_state = new_state
 
-    dt_a = encoder_dt.value()
-    time.sleep_us(50)   # tiny settle delay
-    dt_b = encoder_dt.value()
-    if dt_a != dt_b:
-        return   # DT was still transitioning mid-read - discard rather than guess wrong
-
-    _last_encoder_step_ms = now
-    if dt_a:
-        _rotation_queue.append('up')
-    else:
-        _rotation_queue.append('down')
+    if _enc_accum >= _ENC_FULL_STEP:
+        _enc_accum = 0
+        _rotation_queue.append('down' if ENCODER_DIRECTION_INVERTED else 'up')
+    elif _enc_accum <= -_ENC_FULL_STEP:
+        _enc_accum = 0
+        _rotation_queue.append('up' if ENCODER_DIRECTION_INVERTED else 'down')
 
 
-encoder_clk.irq(trigger=Pin.IRQ_FALLING, handler=_encoder_isr)
+encoder_clk.irq(trigger=Pin.IRQ_RISING | Pin.IRQ_FALLING, handler=_encoder_isr)
+encoder_dt.irq(trigger=Pin.IRQ_RISING | Pin.IRQ_FALLING, handler=_encoder_isr)
 
 CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ."
 
@@ -1219,7 +1252,17 @@ def enter_sleep_mode():
     led_red.value(0)
     led_green.value(0)
     while True:
-        if poll_events():
+        evs = poll_events()
+        if evs:
+            # BUG FIX: previously just did `if poll_events(): break`,
+            # which consumed and discarded the actual event list - a SOS
+            # press here woke the device but the press itself vanished,
+            # silently breaking "SOS always wins, from any screen" for
+            # the one screen where a stressed user is most likely to
+            # reach for it first (grabbing the device out of standby).
+            oled.poweron()
+            if 'sos' in evs:
+                trigger_sos()
             break
         gps.poll()
         drain_lora_rx()
