@@ -365,7 +365,7 @@ class Stage06(unittest.TestCase):
 
     def test_blind_morse_compose_and_send(self):
         a = self.app
-        with patch.object(a, "wait_menu_event", side_effect=["up", "down", "select", "transmit"]), \
+        with patch.object(a, "wait_menu_event", side_effect=["up", "down", "select", "transmit", "morse_long"]), \
                 patch.object(a, "send_over_radio") as send:
             a.blind_morse_mode()
             send.assert_called_once_with("TYPE:MOR|MSG:A")
@@ -486,6 +486,12 @@ class Stage06(unittest.TestCase):
         with patch.object(self.app.lora, "_read", return_value=248) as read:
             self.assertEqual(self.app.lora.get_snr(), -2)
             read.assert_called_once_with(0x1B)
+
+    def test_empty_send_stays_in_blind_mode(self):
+        a = self.app
+        with patch.object(a, "wait_menu_event", side_effect=["transmit", "morse_long"]) as events:
+            a.blind_morse_mode()
+            self.assertEqual(events.call_count, 2)
 
 
 if __name__ == "__main__":

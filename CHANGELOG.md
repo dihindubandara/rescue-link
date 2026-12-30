@@ -2,7 +2,11 @@
 
 ## Stage 06 · Device settings and diagnostics
 
-### main13.py · Settings and GPS freshness
+### main14.py · Continuous Blind Morse input
+
+Keep the mode active after SEND, signal empty sends and skip deletion prompts for empty location slots.
+
+### [main13.py](https://github.com/dihindubandara/rescue-link/tree/2da8fde38f5b6aa565430f56a43facc1ff658bef) · Settings and GPS freshness
 
 Add brightness and encoder preferences, data clearing, packet diagnostics and satellite counts. Reject void or expired fixes and include local fix time when available. Process incoming alerts while waiting for an ACK or reading the inbox.
 

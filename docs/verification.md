@@ -11,7 +11,7 @@ sha256sum -c docs/stage-06.sha256
 python -B -m unittest discover -s tests -v
 ```
 
-Expect six matching firmware files and 54 passing tests in this snapshot. The suite uses temporary storage, a simulated clock and mocked Pico peripherals. Two application instances exchange packets in memory. The tests cover delivery with a lost reply, encoder transitions, settings recovery, slot deletion, fix expiry, midnight rollover and radio register selection.
+Expect six matching firmware files and 55 passing tests in this snapshot. The suite uses temporary storage, a simulated clock and mocked Pico peripherals. Two application instances exchange packets in memory. The tests cover delivery with a lost reply, encoder transitions, settings recovery, slot deletion, fix expiry, midnight rollover and radio register selection.
 
 A passing register test confirms the historical address used by that revision. It does not validate a physical measurement. The original unused local variable `text` in `show_incoming_message` is retained.
 

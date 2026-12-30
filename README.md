@@ -26,8 +26,8 @@ Start at the main menu, in a submenu using the shared input loop, or with the di
 | --- | --- |
 | Press UP, then DOWN | Enter a dot and a dash. Each has a distinct tone. |
 | Click the encoder | Decode `.-` as the letter A. |
-| Press SEND | Attempt to send `TYPE:MOR|MSG:A` and leave the mode. |
-| Hold and release MORSE again instead | Exit without sending. |
+| Press SEND | Attempt to send `TYPE:MOR|MSG:A` and stay in the mode. |
+| Hold and release MORSE again | Exit the mode. |
 
 The [stage guide](docs/stage-06.md) explains when the shortcut is available and how to interpret the cues. The interface still needs the OLED to initialize at boot.
 

@@ -1256,8 +1256,12 @@ def blind_morse_mode():
     SELECT (encoder click) = decode current symbol into a letter
     BACK   = delete last symbol/letter (two short beeps)
     SEND   = decode & transmit the whole message (double beep + solid
-             green while transmitting, per project feedback)
-    Hold MORSE again = exit without sending
+             green while transmitting, per project feedback) - stays
+             in this mode afterward and does NOT exit, whether or not
+             there was anything to send. See _blind_morse_loop() for why.
+    Hold MORSE again = the ONLY way to exit this mode (confirmed via
+             beep_ready() - the same cue used on entry, so the same
+             sound means "mode transition happened" both ways)
     """
     global _in_blind_morse
     symbol_buf, message = "", ""
@@ -1306,15 +1310,40 @@ def _blind_morse_loop(symbol_buf, message):
                 message = message[:-1]
             beep_delete()
         elif ev == 'transmit':
+            # FIX (safety, field feedback): SEND must NEVER exit this
+            # mode, sent or not. Previously this returned unconditionally
+            # here, so a user who pressed SEND before entering any morse
+            # - or right after a successful send - was silently ejected,
+            # with no audio cue distinguishing "message sent" from "you
+            # just left blind mode." For someone relying on this mode
+            # BECAUSE the screen is damaged, that's a real risk: they'd
+            # have no way to know they're no longer here, and further
+            # dot/dash presses would silently do something else entirely
+            # (e.g. navigate whatever menu they've unknowingly landed
+            # on). The hold-MORSE gesture below is now the ONLY exit.
             if message.strip():
                 payload = "TYPE:MOR|MSG:%s" % message
                 send_over_radio(payload)
-            return
+                message = ""   # clear so a later SEND doesn't resend the
+                                 # same old content - start fresh, same
+                                 # mode, same session
+            else:
+                beep_error(times=1, ms=120)   # nothing to send - short cue, NOT an exit
         elif ev == 'morse_long':
-            beep_error(times=1, ms=200)
+            beep_ready()   # NOT beep_error() - a deliberate, successful
+                             # exit isn't an error; reusing the entry cue
+                             # keeps "mode transition" sounding consistent
             return
         elif ev == 'sos':
             trigger_sos()
+        if ev in ('redraw', 'sos'):
+            # Something else (an incoming message popup, or trigger_sos()'s
+            # own full-screen takeover) just drew over this screen -
+            # redraw our own status screen so it doesn't sit there
+            # indefinitely. Purely cosmetic for a sighted user testing
+            # with a working display; functionally irrelevant for actual
+            # blind use, since nothing here depends on the OLED at all.
+            render_text_screen(["BLIND MORSE MODE", "(buzzer only)", "", "Hold MORSE=exit"])
 
 
 def menu_messages():
@@ -1664,6 +1693,13 @@ def menu_clear_locations():
                     trigger_sos()
             else:
                 slot = items[idx]
+                if not gps.has_location(slot):
+                    # Per feedback: no point confirming a delete of
+                    # something that doesn't exist - just say so plainly
+                    # instead of asking "Clear Home2?" for an empty slot,
+                    # which reads as if there's something there to lose.
+                    message_flash(["No Saved Loc", "in " + slot], 1200)
+                    continue
                 render_text_screen(["Clear " + slot + "?"], "SEL=yes BACK=no")
                 confirm = wait_for_event()
                 if confirm == 'select':

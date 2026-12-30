@@ -4,11 +4,12 @@
 
 ## Reproduce the snapshot
 
-This checkout preserves `main13.py` as `firmware/main.py`. Each commit uses the filenames expected by the Pico imports. The firmware bytes, including comments and indentation, match the original Older Versions archive. Driver pairings are inferred from the available methods and archive timestamps. There is no per-board deployment manifest.
+This checkout preserves `main14.py` as `firmware/main.py`. Each commit uses the filenames expected by the Pico imports. The firmware bytes, including comments and indentation, match the original Older Versions archive. Driver pairings are inferred from the available methods and archive timestamps. There is no per-board deployment manifest.
 
 | Application | GPS module | LoRa module | Change |
 | --- | --- | --- | --- |
 | main13.py | gps_driver2.py | lora_driver2.py | Settings and GPS freshness |
+| main14.py | gps_driver2.py | lora_driver2.py | Continuous Blind Morse input |
 
 The [changelog](../CHANGELOG.md) links earlier commits. Use the entire firmware directory from one commit to keep its driver interfaces together.
 
@@ -44,7 +45,7 @@ Some screens read buttons directly. In particular, incoming message popups do no
 | UP / DOWN | Append a dot or dash with an audible cue. |
 | Encoder click | Decode the current symbol group. An invalid group triggers error tones and the red LED. |
 | BACK | Clear the pending group, or remove the last decoded character if the group is empty. |
-| SEND | Send decoded text if present, then exit. A pending group must be decoded first. |
+| SEND | Send decoded text, clear it and stay in the mode. Empty SEND gives an error cue. A pending group must be decoded first. |
 | Long MORSE | Leave without sending. |
 
 The three-minute menu inactivity limit also applies here. Blind Morse does not save an unfinished draft. This mode provides audio cues after startup. Usability with a physical device remains to be evaluated.
