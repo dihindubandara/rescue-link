@@ -2,7 +2,11 @@
 
 ## Stage 06 · Device settings and diagnostics
 
-### main16.py · UART diagnostics and inbox labels
+### main17.py · Live channel level
+
+Refresh Device Info about once per second. Read channel RSSI separately and correct the packet SNR register in the historical LoRa driver.
+
+### [main16.py](https://github.com/dihindubandara/rescue-link/tree/14b215fd5c6cbdf4013b5694211c0c1faf5d2449) · UART diagnostics and inbox labels
 
 Log GPS commands and pending UART data during requested sleep. Expand the inbox detail prompt to SEL=delete BACK.
 

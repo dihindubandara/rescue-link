@@ -485,7 +485,7 @@ class Stage06(unittest.TestCase):
     def test_snr_register_and_signed_conversion(self):
         with patch.object(self.app.lora, "_read", return_value=248) as read:
             self.assertEqual(self.app.lora.get_snr(), -2)
-            read.assert_called_once_with(0x1B)
+            read.assert_called_once_with(0x19)
 
     def test_empty_send_stays_in_blind_mode(self):
         a = self.app
@@ -513,6 +513,15 @@ class Stage06(unittest.TestCase):
         self.app.gps.poll()
         self.assertIn("data pending while asleep", self.output.getvalue())
         self.uart.read.assert_not_called()
+
+    def test_channel_and_packet_levels(self):
+        a = self.app
+        a._lora_ready = True
+        a._last_rssi, a._last_snr = -91, -2
+        with patch.object(a.lora, "_read", side_effect=[54, 60]) as read:
+            self.assertEqual(a._device_info_lines()[-3:], ["RSSI: -91 dBm", "SNR: -2.0 dB", "Noise: -110 dBm"])
+            self.assertEqual(a._device_info_lines()[-1], "Noise: -104 dBm")
+            read.assert_called_with(0x1B)
 
 
 if __name__ == "__main__":

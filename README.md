@@ -14,7 +14,7 @@ Stage 06 adds a way to check two things in the field. Is the GPS position still 
 
 1. Open **Settings → Brightness**. Use UP or DOWN to preview five levels, then BACK to save. Use **Encoder Dir** to reverse navigation.
 2. Open **Location → Send Live GPS**. The satellite count shows search progress. A valid fix must be younger than ten seconds. BACK cancels the search.
-3. Open **Settings → Device Info**. **RSSI** describes the last received packet. The historical driver reads channel RSSI as SNR. Disregard the SNR display in this revision.
+3. Open **Settings → Device Info**. **Noise** samples current channel RSSI about once a second. A nearby transmission can raise it even when no packet is decoded. **RSSI** and **SNR** describe the last received packet, including an ACK.
 
 See the [stage guide](docs/stage-06.md) for driver versions, GPS limitations and example packets.
 

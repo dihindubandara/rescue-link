@@ -4,7 +4,7 @@
 
 ## Reproduce the snapshot
 
-This checkout preserves `main16.py` as `firmware/main.py`. Each commit uses the filenames expected by the Pico imports. The firmware bytes, including comments and indentation, match the original Older Versions archive. Driver pairings are inferred from the available methods and archive timestamps. There is no per-board deployment manifest.
+This checkout preserves `main17.py` as `firmware/main.py`. Each commit uses the filenames expected by the Pico imports. The firmware bytes, including comments and indentation, match the original Older Versions archive. Driver pairings are inferred from the available methods and archive timestamps. There is no per-board deployment manifest.
 
 | Application | GPS module | LoRa module | Change |
 | --- | --- | --- | --- |
@@ -12,6 +12,7 @@ This checkout preserves `main16.py` as `firmware/main.py`. Each commit uses the 
 | main14.py | gps_driver2.py | lora_driver2.py | Continuous Blind Morse input |
 | main15.py | gps_driver3.py | lora_driver2.py | GPS sleep experiment |
 | main16.py | gps_driver4.py | lora_driver2.py | UART diagnostics and inbox labels |
+| main17.py | gps_driver4.py | lora_driver3.py | Live channel level |
 
 The [changelog](../CHANGELOG.md) links earlier commits. Use the entire firmware directory from one commit to keep its driver interfaces together.
 
@@ -28,7 +29,9 @@ Clear Data separates inbox history from the saved coordinates. Back up `saved_lo
 
 ## Reading Device Info
 
-**RSSI** describes the last received packet. The historical driver reads channel RSSI as SNR. Disregard the SNR display in this revision. A dash pair means no value is available. Packet RSSI is reported in dBm and SNR in dB.
+**Noise** samples current channel RSSI about once a second. A nearby transmission can raise it even when no packet is decoded. **RSSI** and **SNR** describe the last received packet, including an ACK. A dash pair means no value is available. Packet RSSI is reported in dBm and SNR in dB.
+
+For comparisons across revisions, exclude SNR from main13–main16. The older driver scales register 0x1B as signed quarter-decibels. The newer driver reads packet SNR at 0x19, packet RSSI at 0x1A and current channel RSSI at 0x1B. The Noise row is a single sample and can include traffic.
 
 ## Encoder and wake-up
 

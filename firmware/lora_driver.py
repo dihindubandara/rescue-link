@@ -59,8 +59,9 @@ REG_FIFO_RX_BASE_ADDR = 0x0f
 REG_FIFO_RX_CURRENT_ADDR = 0x10
 REG_IRQ_FLAGS = 0x12
 REG_RX_NB_BYTES = 0x13
-REG_PKT_RSSI_VALUE = 0x1a
-REG_PKT_SNR_VALUE = 0x1b
+REG_PKT_SNR_VALUE = 0x19    # packet SNR, signed, x4 (was wrongly 0x1b - see get_snr())
+REG_PKT_RSSI_VALUE = 0x1a   # RSSI of the last received packet
+REG_RSSI_VALUE = 0x1b       # CURRENT channel RSSI (live noise/interference level)
 REG_MODEM_CONFIG_1 = 0x1d
 REG_MODEM_CONFIG_2 = 0x1e
 REG_PREAMBLE_MSB = 0x20
@@ -232,6 +233,17 @@ class SimpleLoRa:
         rssi = self._read(REG_PKT_RSSI_VALUE)
         return rssi - 157 if self._frequency >= 779.0 else rssi - 164
 
+    def get_channel_rssi(self):
+        """Live RSSI of the channel right now (RegRssiValue, 0x1b), same
+        offset rule as get_rssi(). With nothing transmitting nearby this is
+        the noise/interference floor: a clean 125 kHz channel typically
+        reads very roughly -100 to -115 dBm, while local digital noise or
+        an interferer pushes it up. Every dB of excess noise costs a dB of
+        range, so this is a direct way to see whether something is
+        desensitising the receiver."""
+        raw = self._read(REG_RSSI_VALUE)
+        return raw - 157 if self._frequency >= 779.0 else raw - 164
+
     def get_snr(self):
         """RegPktSnrValue is a two's-complement SIGNED byte per the
         SX1276/78 datasheet (actual SNR = raw/4) - unlike RSSI's
@@ -240,7 +252,12 @@ class SimpleLoRa:
         raw byte 240 -> the correct -4.0 dB reported as +60.0 dB) for
         any negative SNR, which is the common case near the noise
         floor - exactly the readings a range/reliability test cares
-        about most. Fixed here."""
+        about most. Fixed here.
+
+        ALSO FIXED: this used to read register 0x1b, which is the
+        CURRENT channel RSSI, not the packet SNR (0x19). Anything
+        displayed as "SNR" before that fix was really that live
+        channel level scaled by 0.25, not a true SNR."""
         raw = self._read(REG_PKT_SNR_VALUE)
         if raw > 127:
             raw -= 256

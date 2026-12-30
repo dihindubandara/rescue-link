@@ -1647,31 +1647,55 @@ def menu_encoder_direction():
             trigger_sos()
 
 
+def _device_info_lines():
+    """Built fresh on every redraw so the Noise row is a live reading.
+    RSSI/SNR are from the last packet received (any type, ACKs included);
+    Noise is the channel level RIGHT NOW (SX1278 RegRssiValue) - with
+    nobody transmitting nearby it's the noise/interference floor, which
+    sets how weak a signal the receiver can still decode. A clean
+    channel reads roughly -100 to -115 dBm; much higher means local
+    interference or self-noise from nearby electronics is costing range."""
+    rssi_str = ("%d dBm" % _last_rssi) if _last_rssi is not None else "--"
+    snr_str = ("%.1f dB" % _last_snr) if _last_snr is not None else "--"
+    noise_str = "--"
+    if _lora_ready:
+        try:
+            noise_str = "%d dBm" % lora.get_channel_rssi()
+        except Exception:
+            pass
+    return [
+        "Node ID: " + NODE_ID,
+        "LoRa: %.1f MHz" % LORA_FREQUENCY_MHZ,
+        "RSSI: " + rssi_str,
+        "SNR: " + snr_str,
+        "Noise: " + noise_str,
+    ]
+
+
 def menu_device_info():
     # render_text_screen used instead of render_topic_screen: this
     # screen is reachable only via Settings > Device Info, so the
     # explicit "Device Info" heading + blank-gap layout isn't essential
     # context, and dropping it leaves more row budget for the content.
-    rssi_str = ("%d dBm" % _last_rssi) if _last_rssi is not None else "--"
-    snr_str = ("%.1f dB" % _last_snr) if _last_snr is not None else "--"
-    info = [
-        "Node ID: " + NODE_ID,
-        "LoRa: %.1f MHz" % LORA_FREQUENCY_MHZ,
-        "RSSI: " + rssi_str,
-        "SNR: " + snr_str,
-    ]
-    render_text_screen(info, "BACK=exit")
+    render_text_screen(_device_info_lines(), "BACK=exit")
+    last_input = time.ticks_ms()
     while True:
-        # Same fix/reasoning as the Inbox detail view - wait_menu_event()
-        # already handles draining, SOS, and interrupting for a pending
-        # incoming message; a hand-rolled poll_events() loop here would
-        # silently queue any message that arrives while this screen is open.
-        ev = wait_menu_event()
+        # Refreshes about once a second so the Noise row is live. Still
+        # goes through wait_for_event() (draining, SOS, incoming-message
+        # popups all handled there), but that call has no idle timeout of
+        # its own, so the same 3-minute inactivity rule every other
+        # screen has is applied by hand here.
+        ev = wait_for_event(timeout_ms=1000)
         if ev == 'back':
             return
         if ev == 'sos':
             trigger_sos()
-        render_text_screen(info, "BACK=exit")
+        if ev is None:
+            if time.ticks_diff(time.ticks_ms(), last_input) >= INACTIVITY_MENU_MS:
+                raise GoHome()
+        else:
+            last_input = time.ticks_ms()
+        render_text_screen(_device_info_lines(), "BACK=exit")
 
 
 def menu_clear_data():
