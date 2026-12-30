@@ -265,7 +265,7 @@ class Stage04(unittest.TestCase):
                 patch.object(self.app, "beep_error") as error:
             self.app.trigger_sos()
             flash.assert_called_once_with("SOS TX - no ACK", 1000)
-            self.assertEqual(error.call_count, 0)
+            self.assertEqual(error.call_count, 1)
 
     def test_morse(self):
         m = self.app.morse
@@ -309,6 +309,17 @@ class Stage04(unittest.TestCase):
         with patch.object(a, "message_flash") as flash:
             a.flash_send_result(False, ["Sent"])
             flash.assert_called_once_with(["No Ack Received", "Message Not Sent"], 1500)
+
+    def test_receive_during_popup(self):
+        a = self.app
+        a._lora_ready = True
+        a.lora = MagicMock()
+        a.lora.poll_receive.return_value = b"FROM:NODE2|MID:7|TYPE:TXT|MSG:OK"
+        for kind in ("SOS", "TXT"):
+            with patch.object(a, "poll_events", return_value=["transmit"]):
+                a.show_incoming_message({"type": kind, "from": "NODE2", "text": "MSG:Hi"})
+            a.lora.send.assert_called_once_with("ACK:7|FROM:NODE1")
+            a.lora.send.reset_mock()
 
 if __name__ == "__main__":
     unittest.main()

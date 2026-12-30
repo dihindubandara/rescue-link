@@ -1,8 +1,12 @@
 # Development history
 
-## Stage 04 · Two-way LoRa messaging
+## v0.4.0 · Stage 04 · Two-way LoRa messaging
 
-### main7.py · OLED feedback
+### main8.py · Reception during alerts
+
+Poll the radio and GPS during normal popups, SOS alerts and inbox detail views. Sound the error tone on failed SOS attempts and confirm custom character selection audibly.
+
+### [main7.py](https://github.com/dihindubandara/rescue-link/tree/82e76f96c653f6102ff1b8bb1fc8c5cf133772b0) · OLED feedback
 
 Limit scrolling menus to four visible entries, label SOS history as Emergency and show a two-line failure notice for ordinary sends.
 

@@ -48,6 +48,28 @@
 #     entries now summarize as "Emergency" instead of leaking the raw
 #     FROM:/MID: packet fields to the user.
 #   - Blind Morse Mode: blank row added after the mode-name line.
+#
+# HARDWARE-TESTING FIX PASS (this revision):
+#   - send_over_radio(): the failure beep (beep_error) was incorrectly
+#     gated by `silent`, so SOS (sent with silent=True) got NO audible
+#     failure cue on a no-ACK timeout - only the LED blinked. Failure
+#     tone now always plays regardless of `silent`; only the redundant
+#     transmit-start/success beeps stay silenced for SOS.
+#   - menu_custom_compose(): added a confirm beep on character ACCEPT
+#     (encoder SELECT), separate from the still-silent up/down cycling -
+#     needed so entering a space (no visible glyph) gives positive
+#     feedback that it registered.
+#   - show_incoming_message() (both branches) and the Inbox detail view:
+#     these loops can block for a long/unbounded time waiting for the
+#     user to press SEND/BACK, but were never draining the LoRa RX queue
+#     while doing so. Any packet arriving during that window got no
+#     automatic ACK, causing genuine (not false) "No Ack Received" on
+#     the sender - and, worse, could be silently overwritten in the
+#     radio's single-packet RX buffer by a later packet before ever
+#     being read. drain_lora_rx() (+ gps.poll() for consistency) now
+#     runs on every tick of these loops. UI behaviour (SOS still needs a
+#     deliberate SEND to dismiss) is unchanged - only the protocol-level
+#     ACK is decoupled from it.
 
 import time
 from machine import Pin, I2C, PWM, SPI, UART
@@ -358,8 +380,12 @@ def send_over_radio(payload, silent=False):
     useful during range/reliability testing.
     """
     if not _lora_ready:
-        if not silent:
-            beep_error(times=3, ms=400)
+        # Failure tone is NOT gated by `silent` - a radio that isn't ready
+        # must never fail without an audible cue, SOS included. `silent`
+        # only ever suppresses the redundant transmit-start/success beeps
+        # (SOS already announces itself via its own Morse pattern before
+        # this point) - it was never meant to suppress failure feedback.
+        beep_error(times=3, ms=400)
         led_blink_for(led_red, duration_ms=1500, interval_ms=300)
         return False
 
@@ -386,9 +412,9 @@ def send_over_radio(payload, silent=False):
     lora.recv()                 # always return to listening, sent or not
 
     if not tx_ok:
-        # Real radio-level failure - the packet never actually left the chip.
-        if not silent:
-            beep_error(times=3, ms=400)
+        # Real radio-level failure - the packet never actually left the
+        # chip. Same as above: failure tone always plays, silent or not.
+        beep_error(times=3, ms=400)
         led_blink_for(led_red, duration_ms=1500, interval_ms=300)
         return False
 
@@ -398,8 +424,10 @@ def send_over_radio(payload, silent=False):
             beep_ack_success()
         led_blink_for(led_green, duration_ms=1500, interval_ms=300)
     else:
-        if not silent:
-            beep_error(times=3, ms=400)   # three LONG beeps = genuine ack timeout
+        # Three LONG beeps = genuine ack timeout. Always audible - a
+        # missed-SOS-with-no-audible-warning is the one failure mode this
+        # device can least afford, so `silent` never suppresses this.
+        beep_error(times=3, ms=400)
         led_blink_for(led_red, duration_ms=1500, interval_ms=300)
     return acked
 
@@ -539,6 +567,20 @@ def show_incoming_message(entry):
         last_beep = time.ticks_ms() - 1000   # force an immediate first beep
         while True:
             evs = poll_events()
+            # FIX (testing feedback): this loop can legitimately run for
+            # an unbounded time - it has no timeout by design, since the
+            # user must deliberately dismiss an incoming SOS. Previously
+            # it never drained the radio while waiting, so any packet
+            # arriving during that window got no automatic ACK sent back
+            # - the sender genuinely timed out (correctly reporting "No
+            # Ack Received"), and if a second packet arrived before this
+            # one was drained, the SX1278's single-packet RX buffer
+            # silently dropped the earlier one entirely. Draining here
+            # keeps auto-ACKs flowing in real time without changing the
+            # UI behaviour at all - the on-screen alert still needs a
+            # deliberate SEND press to dismiss either way.
+            drain_lora_rx()
+            gps.poll()
             if 'sos' in evs:
                 trigger_sos()
                 render_text_screen(["!! INCOMING SOS !!", "from " + from_node], "SEND=acknowledge")
@@ -570,6 +612,8 @@ def show_incoming_message(entry):
     start = time.ticks_ms()
     while True:
         evs = poll_events()
+        drain_lora_rx()   # same fix as the SOS branch above - keep auto-ACKing while this is on screen
+        gps.poll()
         if 'sos' in evs:
             trigger_sos()
             render_text_screen(["Msg from " + from_node] + summary, "SEND=dismiss")
@@ -620,6 +664,8 @@ def menu_inbox():
             render_text_screen(["From " + entry['from'], ""] + summary, "BACK=return")
             while True:
                 evs = poll_events()
+                drain_lora_rx()   # same class of gap as show_incoming_message() - keep draining while viewing
+                gps.poll()
                 if 'sos' in evs:
                     trigger_sos()
                     render_text_screen(["From " + entry['from'], ""] + summary, "BACK=return")
@@ -839,9 +885,13 @@ def menu_predefined():
 
 
 def menu_custom_compose():
-    # Typing (char select/add/delete) stays silent, per earlier feedback -
-    # but the actual SEND now plays the same transmit/ack tones as every
-    # other message type (added per follow-up request).
+    # Char CYCLING (up/down) stays silent, per earlier feedback - but
+    # char ACCEPTANCE (select) now gets a confirm beep, same pitch/logic
+    # as Morse Compose's "symbol decoded" tone. Added per follow-up
+    # feedback: a space character has no visible glyph on the OLED, so
+    # without audio the user has no way to confirm it was actually
+    # entered rather than the select press being missed. The actual
+    # SEND plays the same transmit/ack tones as every other message type.
     resumed = _prompt_resume('custom', _drafts.get('custom', ""))
     buffer = resumed if resumed is not None else ""
     char_idx = 0
@@ -863,6 +913,7 @@ def menu_custom_compose():
                 char_idx = (char_idx + 1) % len(CHARSET)
             elif ev == 'select':
                 buffer += cur_char
+                beep_select_ok()
             elif ev == 'transmit':
                 if buffer.strip():
                     payload = "TYPE:TXT|MSG:%s" % buffer
