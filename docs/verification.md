@@ -15,11 +15,15 @@ The second command checks the [six firmware hashes](stage-02.sha256) on systems 
 
 | Area | Expected behavior |
 | --- | --- |
-| Display | An initial OLED error propagates before the menu starts. |
+| Display | Check first-attempt success, recovery on attempt six and recovery after two alert cycles. |
 | GPS | UART activity alone passes startup. Split sentences, southern and western coordinates, home storage and stale fixes are exercised. |
 | Radio | The driver accepts version 0x12 and rejects an unexpected version. A timeout or SPI exception skips the simulated acknowledgement. |
 | Messaging | The app prefixes NODE1, supports both preset actions and switches the simulated result between random values 216 and 217. |
 | SOS and Morse | The SOS screen still says SENT after a timeout. All 36 Morse characters round-trip. |
+
+## Snapshot results
+
+The [first revision](https://github.com/dihindubandara/rescue-link/tree/473a6d2709ebc0aff45a88544ce667f51c664d34) passed all 11 desktop tests, including propagation of an OLED startup error. The second passed all 13 tests. Three display timing and recovery cases replace the single startup failure case. Timings use a virtual clock.
 
 ## Bench checklist
 

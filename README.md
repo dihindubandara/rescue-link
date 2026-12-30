@@ -10,6 +10,10 @@ RescueLink explores how people can exchange short messages and locations when ce
 > [!WARNING]
 > **Single-node experiment.** The radio driver targets a Wokwi model and omits full modem configuration. Delivery acknowledgements are random. The screen can say `SOS SENT` after a local timeout, and a location can be stale. Do not rely on this build for emergency use.
 
+## Two startup revisions
+
+The [first revision](https://github.com/dihindubandara/rescue-link/tree/473a6d2709ebc0aff45a88544ce667f51c664d34) brings up the radio and GPS interfaces. The current revision adds OLED startup recovery for cold power-on. Both retain the same messaging logic and drivers.
+
 ## Follow a message
 
 Choose **Send Message → Predefined → Need Water** and press SEND. The serial console prints `[TX] FROM:NODE1|TYPE:PRE|ID:MSG02|MSG:Need Water` before the radio attempt. The prefix identifies the sender. The log records an attempt, even if the driver subsequently times out.

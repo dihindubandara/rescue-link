@@ -44,8 +44,45 @@ NODE_ID = "NODE1"   # change to "NODE2" etc. on the other node(s)
 
 # ---------------------------------------------------------------- HARDWARE
 
+# On a true cold boot (power bank / fresh USB plug-in, no debugger attached),
+# main.py starts running within milliseconds of power arriving - often
+# before the OLED's own power rail has fully stabilized. Talking to it too
+# early throws an OSError that halts the whole script before anything is
+# drawn. This short delay + retry loop is what makes standalone power-up
+# reliable; it's invisible when testing from Thonny since the natural delay
+# before you click Run already covers it.
+time.sleep_ms(400)
+
 i2c = I2C(0, scl=Pin(1), sda=Pin(0), freq=400000)
-oled = SSD1306_I2C(128, 64, i2c)
+
+oled = None
+for _attempt in range(6):
+    try:
+        oled = SSD1306_I2C(128, 64, i2c)
+        break
+    except OSError:
+        time.sleep_ms(200)
+
+if oled is None:
+    # OLED genuinely unreachable (wiring fault, not just a timing race) -
+    # signal it the only way still possible without a display: a distinct
+    # LED+buzzer pattern, then keep retrying forever rather than silently
+    # bricking. Real hardware fault, not expected in normal operation.
+    _fail_buzzer = PWM(Pin(8))
+    _fail_led = Pin(9, Pin.OUT)
+    while oled is None:
+        _fail_led.value(1)
+        _fail_buzzer.freq(300)
+        _fail_buzzer.duty_u16(25000)
+        time.sleep_ms(150)
+        _fail_buzzer.duty_u16(0)
+        _fail_led.value(0)
+        time.sleep_ms(700)
+        try:
+            oled = SSD1306_I2C(128, 64, i2c)
+        except OSError:
+            pass
+    _fail_buzzer.deinit()
 
 BUTTONS = {
     'up':    Pin(2, Pin.IN, Pin.PULL_UP),

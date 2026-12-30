@@ -128,9 +128,23 @@ class Stage02(unittest.TestCase):
             self.assertEqual(m.decode_symbol(code), letter)
         self.assertEqual(m.decode_symbol("......"), "?")
 
-    def test_initial_display_failure(self):
-        with self.assertRaises(OSError):
-            boot(1)
+    def test_display_startup_delay(self):
+        self.assertEqual(self.app.time.now, 415)  # 400 ms plus radio reset
+        self.assertEqual(self.app.SSD1306_I2C.call_count, 1)
+
+    def test_display_recovers_on_sixth_attempt(self):
+        app = boot(5)
+        self.assertEqual(app.SSD1306_I2C.call_count, 6)
+        self.assertEqual(app.time.now, 415 + 5 * 200)
+        app.PWM.return_value.deinit.assert_not_called()
+
+    def test_display_recovers_after_two_alerts(self):
+        app = boot(7)
+        self.assertEqual(app.SSD1306_I2C.call_count, 8)
+        self.assertEqual(app.time.now, 415 + 6 * 200 + 2 * 850)
+        self.assertEqual(app._fail_buzzer.freq.call_count, 2)
+        app._fail_buzzer.freq.assert_called_with(300)
+        app._fail_buzzer.deinit.assert_called_once_with()
 
 
 if __name__ == "__main__":

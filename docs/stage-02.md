@@ -4,13 +4,19 @@
 
 ## Reproduce the build
 
-The first Stage 02 snapshot uses the original `main1.py` as `main.py`. The application opens the display once before the boot checks. An OLED initialization error stops startup.
+The [initial snapshot](https://github.com/dihindubandara/rescue-link/tree/473a6d2709ebc0aff45a88544ce667f51c664d34) uses `main1.py`. The current snapshot uses `main2.py`. Each is stored as `main.py` for Pico startup. Both use the original `gps_driver0.py` and `lora_driver0.py` under the names their imports expect.
 
 1. Use a Pico running MicroPython or an equivalent simulator with the expected peripheral models. Back up the board filesystem first.
 2. Copy all five support modules from [firmware](../firmware/) to the board root. Copy `main.py` last. Keep the filenames as published.
 3. Restart with a serial console open. The main menu reads **N1 EMERGENCY**. Press SEND to bypass a failed LoRa or GPS check for a UI demonstration. Bypassing a check does not repair the connection.
 
 This snapshot includes Python sources only. The custom Wokwi chip models and simulator wiring project are separate dependencies. The signal map below follows the code and does not specify power connections or level conversion.
+
+## Cold-start recovery
+
+The first revision attempts OLED initialization once. The second waits 400 ms before setting up I²C and tries the display up to six times. Each OSError adds a 200 ms delay. If all six attempts fail, the red LED and a 300 Hz buzzer turn on for 150 ms, followed by 700 ms off and another attempt. This cycle repeats until the display responds.
+
+A persistent alert means the firmware has not reached the normal self-test. Check the display address, SDA and SCL. The SEND bypass applies only after display initialization succeeds.
 
 ## Pico signals
 

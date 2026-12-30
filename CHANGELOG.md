@@ -1,6 +1,13 @@
 # Development history
 
-## Stage 02 · Initial integration
+## v0.2.0 · Stage 02 · Radio and GPS interfaces
+
+### OLED recovery · main2.py
+
+- Added the historical startup delay, six display attempts and recurring audible and visual alerts until recovery. No changes to the radio, GPS or message logic between the two snapshots.
+- Documented [pin assignments and startup behavior](docs/stage-02.md) and [verification results](docs/verification.md).
+
+### [Initial integration · main1.py](https://github.com/dihindubandara/rescue-link/tree/473a6d2709ebc0aff45a88544ce667f51c664d34)
 
 - Preserved the first hardware-interface snapshot, main1.py, with gps_driver0.py and lora_driver0.py under their runtime module names.
 - Replaced the simulated GPS source in the application with UART parsing. Added a sender ID, SPI transmission and local completion checks. Peer acknowledgement remains simulated.
