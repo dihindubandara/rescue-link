@@ -7,3 +7,6 @@ saved_locations.json
 survey_log.csv
 saved_locations.json.tmp
 device_settings.json.tmp
+
+# Local survey data can contain GPS coordinates
+*.csv

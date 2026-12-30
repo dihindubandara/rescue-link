@@ -1,1 +1,4 @@
 firmware/*.py -text
+tools/*.py -text
+tests/test_survey.py -text
+tests/test_analyze.py -text

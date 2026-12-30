@@ -73,6 +73,7 @@ REG_DETECTION_THRESHOLD = 0x37
 REG_SYNC_WORD = 0x39
 REG_DIO_MAPPING_1 = 0x40
 REG_VERSION = 0x42
+REG_PA_DAC = 0x4d
 
 MODE_LORA = 0x80
 MODE_SLEEP = 0x00
@@ -229,9 +230,33 @@ class SimpleLoRa:
         self._write(REG_IRQ_FLAGS, f)
         return f
 
+    # ---- raw packet registers (kept so survey logs can be reprocessed) ----
+
+    def get_rssi_raw(self):
+        """RegPktRssiValue (0x1a), unsigned byte, as read."""
+        return self._read(REG_PKT_RSSI_VALUE)
+
+    def get_snr_raw(self):
+        """RegPktSnrValue (0x19), unsigned byte as read (two's complement,
+        quarter-dB steps; see snr_from_raw)."""
+        return self._read(REG_PKT_SNR_VALUE)
+
+    def get_channel_rssi_raw(self):
+        """RegRssiValue (0x1b), unsigned byte, live channel level."""
+        return self._read(REG_RSSI_VALUE)
+
+    def rssi_from_raw(self, raw):
+        """Provisional dBm conversion: plain datasheet offset (-164 for the
+        433 MHz low-frequency port, -157 for the high-frequency port)."""
+        return raw - 157 if self._frequency >= 779.0 else raw - 164
+
+    def snr_from_raw(self, raw):
+        if raw > 127:
+            raw -= 256
+        return raw * 0.25
+
     def get_rssi(self):
-        rssi = self._read(REG_PKT_RSSI_VALUE)
-        return rssi - 157 if self._frequency >= 779.0 else rssi - 164
+        return self.rssi_from_raw(self._read(REG_PKT_RSSI_VALUE))
 
     def get_channel_rssi(self):
         """Live RSSI of the channel right now (RegRssiValue, 0x1b), same
@@ -241,8 +266,7 @@ class SimpleLoRa:
         an interferer pushes it up. Every dB of excess noise costs a dB of
         range, so this is a direct way to see whether something is
         desensitising the receiver."""
-        raw = self._read(REG_RSSI_VALUE)
-        return raw - 157 if self._frequency >= 779.0 else raw - 164
+        return self.rssi_from_raw(self._read(REG_RSSI_VALUE))
 
     def get_snr(self):
         """RegPktSnrValue is a two's-complement SIGNED byte per the
@@ -258,10 +282,38 @@ class SimpleLoRa:
         CURRENT channel RSSI, not the packet SNR (0x19). Anything
         displayed as "SNR" before that fix was really that live
         channel level scaled by 0.25, not a true SNR."""
-        raw = self._read(REG_PKT_SNR_VALUE)
-        if raw > 127:
-            raw -= 256
-        return raw * 0.25
+        return self.snr_from_raw(self._read(REG_PKT_SNR_VALUE))
+
+    def get_config(self):
+        """Read the radio's live configuration back from its registers, so
+        survey logs record what the chip is actually set to (not what the
+        code intended). tx_dbm is -1 when the PA setting is not the plain
+        PA_BOOST 2..17 dBm case."""
+        frf = (self._read(REG_FRF_MSB) << 16) | (self._read(REG_FRF_MID) << 8) \
+            | self._read(REG_FRF_LSB)
+        cfg1 = self._read(REG_MODEM_CONFIG_1)
+        cfg2 = self._read(REG_MODEM_CONFIG_2)
+        pa = self._read(REG_PA_CONFIG)
+        pa_dac = self._read(REG_PA_DAC)
+        bws = (7800, 10400, 15600, 20800, 31250, 41700, 62500, 125000, 250000, 500000)
+        bw_i = cfg1 >> 4
+        return {
+            'freq_mhz': round(frf * 61.03515625 / 1000000.0, 3),
+            'bw_hz': bws[bw_i] if bw_i < len(bws) else -1,
+            'sf': cfg2 >> 4,
+            'cr': ((cfg1 >> 1) & 0x07) + 4,
+            'implicit': cfg1 & 0x01,
+            'crc': (cfg2 >> 2) & 0x01,
+            'tx_dbm': (2 + (pa & 0x0f)) if ((pa & 0x80) and pa_dac == 0x84) else -1,
+            'pa': pa,
+            'pa_dac': pa_dac,
+            'cfg1': cfg1,
+            'cfg2': cfg2,
+            'cfg3': self._read(REG_MODEM_CONFIG_3),
+            'sync': self._read(REG_SYNC_WORD),
+            'preamble': (self._read(REG_PREAMBLE_MSB) << 8) | self._read(REG_PREAMBLE_LSB),
+            'lna': self._read(REG_LNA),
+        }
 
     # ---- config ----
 

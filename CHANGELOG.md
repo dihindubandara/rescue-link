@@ -1,8 +1,14 @@
 # Development history
 
+## Stage 07 · Two-node LoRa surveys
+
+### main19.py · First archived survey build
+
+Add Settings → Survey, numbered probes, survey acknowledgements, packet and channel register logging, and a two-log desktop analyzer. Keep survey traffic separate from the inbox. Change the missing-ACK display to “Not Confirmed” because a reply can be lost after delivery. This snapshot requests 433 MHz at 17 dBm and labels logs `survey-1`.
+
 ## v0.6.0 · Stage 06 · Device settings and diagnostics
 
-### main18.py · Repeated archive snapshot
+### [main18.py](https://github.com/dihindubandara/rescue-link/tree/v0.6.0) · Repeated archive snapshot
 
 Preserve the separately named main18.py milestone. Its bytes match main17.py exactly, and the selected drivers are unchanged.
 

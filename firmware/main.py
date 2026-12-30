@@ -74,12 +74,14 @@
 import time
 import json
 import os
+import gc
 from machine import Pin, I2C, PWM, SPI, UART
 from ssd1306 import SSD1306_I2C
 import morse
 from messages import PREDEFINED_MESSAGES
 from lora_driver import SimpleLoRa, LoRaError
 from gps_driver import GPSReader, SLOT_NAMES
+import survey
 
 NODE_ID = "NODE1"   # change to "NODE2" etc. on the other node(s)
 FIRMWARE_VERSION = "1.0"
@@ -100,7 +102,8 @@ LORA_FREQUENCY_MHZ = 433.0   # single source of truth - also used when
 # actually CALLED, not by the time it's merely defined.
 
 SETTINGS_FILE = "device_settings.json"
-DEFAULT_SETTINGS = {"brightness": 255, "encoder_inverted": False}
+DEFAULT_SETTINGS = {"brightness": 255, "encoder_inverted": False,
+                    "survey_loc": 1, "survey_n": 50, "survey_run": 0}
 
 # 5 discrete steps rather than raw 0-255 - the floor is kept well above 0
 # on purpose. A level dim enough to make the Settings menu ITSELF
@@ -459,6 +462,11 @@ _message_history = []      # persistent log of received messages, most recent la
 MAX_HISTORY = 10
 _last_rssi = None   # signal quality of the most recently received packet
 _last_snr = None    # (ANY type, including ACKs) - see handle_incoming_packet().
+_rx_rssi_raw = None  # raw RegPktRssiValue / RegPktSnrValue bytes of the packet
+_rx_snr_raw = None   # drain_lora_rx() last handed on (survey logs keep raw bytes)
+_survey_active = False   # True only while a survey run is executing
+_survey_q = []           # queued SVY/SVA packets: (tag, fields, rssi_raw, snr_raw, t_rx)
+FW_TAG = "survey-1"      # written into every survey log so data can be tied to a build
                      # Used by Settings > Device Info. Per-message RSSI is
                      # tracked separately in each history entry's own dict.
 
@@ -554,7 +562,7 @@ def flash_send_result(acked, sent_lines, delay_ms=1200):
     if acked:
         message_flash(sent_lines, delay_ms)
     else:
-        message_flash(["No Ack Received", "Message Not Sent"], 1500)
+        message_flash(["No ACK Received", "Not Confirmed"], 1500)
 
 
 def wait_for_ack(msg_id, timeout_ms=6000):
@@ -597,13 +605,15 @@ def drain_lora_rx():
     read-only diagnostic registers reflecting the just-completed RX, so
     reading them before handle_incoming_packet() does anything else
     (including sending an auto-ACK) is the safest point to grab them."""
+    global _rx_rssi_raw, _rx_snr_raw
     if not _lora_ready:
         return
     raw = lora.poll_receive()
     if raw is not None:
-        rssi = lora.get_rssi()
-        snr = lora.get_snr()
-        handle_incoming_packet(raw, rssi, snr)
+        _rx_rssi_raw = lora.get_rssi_raw()
+        _rx_snr_raw = lora.get_snr_raw()
+        handle_incoming_packet(raw, lora.rssi_from_raw(_rx_rssi_raw),
+                               lora.snr_from_raw(_rx_snr_raw))
 
 
 def _parse_fields(text):
@@ -631,6 +641,10 @@ def handle_incoming_packet(raw, rssi=None, snr=None):
     # reading than only counting actual messages would.
     _last_rssi = rssi
     _last_snr = snr
+
+    if text.startswith("SVY|") or text.startswith("SVA|"):
+        _survey_on_packet(text)     # survey probe/ACK: never an inbox message
+        return
 
     if text.startswith("ACK:"):
         ack_id_str = text[4:].split('|', 1)[0]
@@ -1571,7 +1585,7 @@ def menu_location():
 
 def menu_settings():
     idx = 0
-    items = ["Brightness", "Encoder Dir", "Device Info", "Clear Data"]
+    items = ["Brightness", "Encoder Dir", "Device Info", "Clear Data", "Survey"]
     while True:
         render_menu("Settings", items, idx, "SEL=open BACK")
         ev = wait_menu_event()
@@ -1592,6 +1606,8 @@ def menu_settings():
                 menu_device_info()
             elif idx == 3:
                 menu_clear_data()
+            elif idx == 4:
+                menu_survey()
 
 
 def menu_brightness():
@@ -1696,6 +1712,337 @@ def menu_device_info():
         else:
             last_input = time.ticks_ms()
         render_text_screen(_device_info_lines(), "BACK=exit")
+
+
+# ---------------------------------------------------------------- SURVEY MODE
+# Numbered-probe link survey (logic in survey.py, fully PC-tested). One node
+# runs "Run TX", the other "Run RX"; both log every packet attempt to
+# survey_log.csv with the raw RSSI/SNR registers, so a location where
+# nothing gets through still produces data on both ends. Survey packets
+# (SVY/SVA) never reach the inbox and never trigger the normal ACK. SOS and
+# Blind Morse keep working during a run: wait_for_event() still intercepts
+# them. NOTE: TX mode transmits a probe every few seconds - confirm the
+# permitted power/duty cycle and site permission before running outdoors.
+
+SURVEY_FILE = "survey_log.csv"
+SURVEY_MIN_FREE_BYTES = 16 * 1024
+
+
+def _survey_on_packet(text):
+    """Called from handle_incoming_packet() for every SVY/SVA packet. Outside
+    an active run they are simply ignored."""
+    if not _survey_active:
+        return
+    parsed = survey.parse(text)
+    if parsed is None:
+        return
+    _survey_q.append((parsed[0], parsed[1], _rx_rssi_raw, _rx_snr_raw,
+                      time.ticks_ms()))
+    if len(_survey_q) > 16:
+        _survey_q.pop(0)
+
+
+def _survey_take(tag):
+    for i in range(len(_survey_q)):
+        if _survey_q[i][0] == tag:
+            t = _survey_q.pop(i)
+            return (t[1], t[2], t[3], t[4])      # fields, rssi_raw, snr_raw, t_rx
+    return None
+
+
+class _SurveyIO:
+    """Adapter between survey.py's run engines and this firmware."""
+
+    def now(self):
+        return time.ticks_ms()
+
+    def diff(self, a, b):
+        return time.ticks_diff(a, b)
+
+    def service(self, ms):
+        ev = wait_for_event(timeout_ms=ms)
+        if ev == 'back':
+            return survey.STOP
+        if ev == 'sos':
+            trigger_sos()
+            return survey.REDRAW
+        if ev == 'redraw':
+            return survey.REDRAW
+        return None
+
+    def send(self, text):
+        ok = True
+        try:
+            lora.send(text)
+        except Exception as e:
+            print("[SURVEY] send failed:", e)
+            ok = False
+        lora.recv()          # always return to listening
+        return ok
+
+    def idle_raw(self):
+        try:
+            return lora.get_channel_rssi_raw()
+        except Exception:
+            return None
+
+    def take_probe(self):
+        return _survey_take("SVY")
+
+    def take_ack(self):
+        return _survey_take("SVA")
+
+    def progress(self, view):
+        _survey_render(view)
+
+
+def _survey_dbm(raw):
+    return "--" if raw is None else "%d" % lora.rssi_from_raw(raw)
+
+
+def _survey_render(v):
+    idle = "Idle: %s dBm" % _survey_dbm(v['idle_raw'])
+    if v['role'] == 'T':
+        lines = ["SURVEY TX L%02d" % v['loc'],
+                 "Sent %d/%d" % (v['sent'], v['n']),
+                 "ACK %d Lost %d" % (v['acked'], v['sent'] - v['acked']),
+                 "RSSI: %s dBm" % _survey_dbm(v['ack_rssi_raw']),
+                 idle]
+    else:
+        n = v['n']
+        snr = "--" if v['snr_raw'] is None else "%.1f" % lora.snr_from_raw(v['snr_raw'])
+        lines = ["SURVEY RX L%02d" % v['loc'],
+                 "Got %d/%s #%d" % (v['rx'], n if n > 0 else "?", v['seq']),
+                 "RSSI: %s dBm" % _survey_dbm(v['rssi_raw']),
+                 "SNR: %s dB" % snr,
+                 idle]
+    render_text_screen(lines, "BACK=stop")
+
+
+def _survey_cfg():
+    """Settings with sanity checks (a corrupted settings file must not be
+    able to break a run)."""
+    loc = _settings.get('survey_loc', 1)
+    n = _settings.get('survey_n', 50)
+    if not isinstance(loc, int) or loc < 1 or loc > 99:
+        loc = 1
+    if n not in survey.PROBE_COUNTS:
+        n = 50
+    return loc, n
+
+
+def _survey_save(role, res, run, loc, n, period_ms):
+    """One flash write per run. The same lines are echoed to the shell as a
+    second copy. Returns True if the file write succeeded."""
+    cfg = {}
+    try:
+        cfg = lora.get_config()
+    except Exception as e:
+        print("[SURVEY] config read failed:", e)
+    lat = lon = gtime = ""
+    try:
+        if gps.has_fix():
+            lat, lon = gps.get_cached_fix()
+            gtime = (gps.get_cached_fix_time() or "").replace(" ", "_")
+    except Exception:
+        pass
+    st = res['stats']
+    pairs = [("run", run), ("node", NODE_ID), ("role", role), ("loc", loc),
+             ("n", n), ("period_ms", period_ms), ("probe_len", survey.PROBE_LEN),
+             ("done", 1 if res['done'] else 0), ("fw", FW_TAG)]
+    for k in ('freq_mhz', 'bw_hz', 'sf', 'cr', 'tx_dbm', 'preamble'):
+        pairs.append((k, cfg.get(k, "")))
+    for k in ('sync', 'cfg1', 'cfg2', 'cfg3', 'pa', 'pa_dac', 'lna'):
+        pairs.append((k, ("0x%02x" % cfg[k]) if k in cfg else ""))
+    pairs += [("lat", lat), ("lon", lon), ("gps_time", gtime)]
+    for k in sorted(st):
+        if k != 'rssi_raws':
+            pairs.append(("n_seen" if k == 'n' else k, "" if st[k] is None else st[k]))
+    meta = survey.meta_line(pairs)
+
+    ok = True
+    try:
+        sv = os.statvfs("/")
+        if sv[0] * sv[3] < SURVEY_MIN_FREE_BYTES:
+            raise OSError("flash nearly full")
+        survey.append_run(SURVEY_FILE, meta, res['rows'])
+    except Exception as e:
+        print("[SURVEY] save failed:", e)
+        ok = False
+    print(survey.csv_header())
+    print(meta)
+    for r in res['rows']:
+        print(survey.csv_line(r))
+    return ok
+
+
+def _survey_confirm_tx(loc, n, period_ms):
+    while True:
+        render_text_screen(["TX run L%02d" % loc, "%d probes" % n,
+                            "1 per %d s" % (period_ms // 1000), "Radio will TX"],
+                           "SEND=go BACK")
+        ev = wait_menu_event()
+        if ev == 'transmit':
+            return True
+        if ev == 'back':
+            return False
+        if ev == 'sos':
+            trigger_sos()
+
+
+def _survey_finish_screen(role, res, loc, n, run, saved):
+    st = res['stats']
+    state = "DONE" if res['done'] else "STOP"
+    if role == 'T':
+        pct = survey.pdr_percent(st['acked'], st['sent'])
+        lines = ["TX %s L%02d" % (state, loc),
+                 "Sent %d ACK %d" % (st['sent'], st['acked']),
+                 "ACK rate %s%%" % ("--" if pct is None else pct)]
+    else:
+        pct = survey.pdr_percent(st['rx'], st['n'])
+        med = st.get('rssi_med_raw')
+        lines = ["RX %s L%02d" % (state, loc),
+                 "Got %d/%s" % (st['rx'], st['n'] if st['n'] > 0 else "?"),
+                 "PDR %s%%" % ("--" if pct is None else pct),
+                 "Med RSSI: %s" % _survey_dbm(None if med is None else int(med))]
+    lines.append("Saved: run %d" % run if saved else "SAVE FAILED")
+    while True:
+        render_text_screen(lines, "BACK=exit")
+        ev = wait_menu_event()
+        if ev in ('back', 'select'):
+            return
+        if ev == 'sos':
+            trigger_sos()
+
+
+def survey_run(role):
+    global _survey_active
+    if not _lora_ready:
+        message_flash(["Radio not ready", "Cannot survey"], 1500)
+        return
+    loc, n = _survey_cfg()
+    period = survey.PROBE_PERIOD_MS
+    if role == 'T' and not _survey_confirm_tx(loc, n, period):
+        return
+    _settings['survey_run'] = _settings.get('survey_run', 0) + 1
+    _save_settings()
+    run = _settings['survey_run']
+    del _survey_q[:]
+    gc.collect()
+    _survey_active = True
+    res = None
+    try:
+        if role == 'T':
+            res = survey.run_tx(_SurveyIO(), NODE_ID, run, loc, n, period)
+        else:
+            res = survey.run_rx(_SurveyIO(), NODE_ID, run, loc)
+    except Exception as e:
+        print("[SURVEY] run aborted:", e)
+        message_flash(["Survey error", str(e)[:16]], 2000)
+    finally:
+        _survey_active = False
+        try:
+            lora.recv()
+        except Exception:
+            pass
+    if res is None:
+        return
+    saved = _survey_save(role, res, run, loc, n, period)
+    if saved:
+        beep_ack_success()
+    else:
+        beep_error()
+    _survey_finish_screen(role, res, loc, n, run, saved)
+
+
+def _survey_edit_loc():
+    loc, _ = _survey_cfg()
+    while True:
+        render_text_screen([("LOCATION ID", "center"), "", ("%02d" % loc, "center")],
+                           "UP/DN=chg BACK")
+        ev = wait_menu_event()
+        if ev == 'up':
+            loc = loc % 99 + 1
+        elif ev == 'down':
+            loc = (loc - 2) % 99 + 1
+        elif ev == 'sos':
+            trigger_sos()
+        elif ev == 'back':
+            _settings['survey_loc'] = loc
+            _save_settings()
+            return
+
+
+def _survey_cycle_count():
+    _, n = _survey_cfg()
+    counts = survey.PROBE_COUNTS
+    _settings['survey_n'] = counts[(counts.index(n) + 1) % len(counts)]
+    _save_settings()
+
+
+def _survey_log_menu():
+    while True:
+        try:
+            size = os.stat(SURVEY_FILE)[6]
+        except OSError:
+            size = 0
+        try:
+            sv = os.statvfs("/")
+            free = (sv[0] * sv[3]) // 1024
+        except Exception:
+            free = -1
+        render_text_screen(["Survey log", "Size: %d B" % size, "Free: %d KB" % free],
+                           "SEL=clear BACK")
+        ev = wait_menu_event()
+        if ev == 'back':
+            return
+        if ev == 'sos':
+            trigger_sos()
+        elif ev == 'select':
+            render_text_screen(["Clear log?", "Cannot undo"], "SEND=yes BACK")
+            while True:
+                ev2 = wait_menu_event()
+                if ev2 == 'transmit':
+                    try:
+                        os.remove(SURVEY_FILE)
+                    except OSError:
+                        pass
+                    message_flash("Log cleared", 1000)
+                    break
+                if ev2 == 'back':
+                    break
+                if ev2 == 'sos':
+                    trigger_sos()
+                    render_text_screen(["Clear log?", "Cannot undo"], "SEND=yes BACK")
+
+
+def menu_survey():
+    idx = 0
+    while True:
+        loc, n = _survey_cfg()
+        items = ["Run TX", "Run RX", "Loc ID: %02d" % loc, "Probes: %d" % n,
+                 "Log / Clear"]
+        render_menu("Survey", items, idx, "SEL=open BACK")
+        ev = wait_menu_event()
+        if ev == 'up':
+            idx = (idx - 1) % len(items)
+        elif ev == 'down':
+            idx = (idx + 1) % len(items)
+        elif ev == 'back':
+            return
+        elif ev == 'sos':
+            trigger_sos()
+        elif ev == 'select':
+            if idx == 0:
+                survey_run('T')
+            elif idx == 1:
+                survey_run('R')
+            elif idx == 2:
+                _survey_edit_loc()
+            elif idx == 3:
+                _survey_cycle_count()
+            elif idx == 4:
+                _survey_log_menu()
 
 
 def menu_clear_data():

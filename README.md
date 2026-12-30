@@ -1,14 +1,30 @@
 # RescueLink
 
-**Stage 06 · Device settings and diagnostics**  
+**Stage 07 · Two-node LoRa surveys**  
 Raspberry Pi Pico · MicroPython · Individual Design Project, General Sir John Kotelawala Defence University
 
 RescueLink explores how people can exchange short messages and locations when cellular service and internet access are unavailable. The project grew out of Dihindu Bandara’s experience of a prolonged blackout in Kandy during Cyclone Ditwah.
 
-Stage 06 adds a way to check two things in the field. Is the GPS position still current? What can the radio tell us about the last packet? The [previous stage](https://github.com/dihindubandara/rescue-link/tree/v0.5.0) introduced the encoder and Morse shortcuts used to navigate these screens.
+**Ongoing project** · main19.py · survey-1 · 433 MHz
+
+When a sender gets no reply, did the message fail to arrive, or did the reply get lost? RescueLink’s survey mode records both sides of a LoRa exchange. The receiver logs the probes it heard. The transmitter logs the acknowledgements it received. Matching the two logs separates forward delivery from round-trip success.
 
 > [!WARNING]
 > **Experimental firmware.** A radio acknowledgement does not establish that a person read the message or that help is on the way. A missing reply leaves delivery uncertain. Do not rely on this prototype in an emergency.
+
+## Run a survey
+
+1. Follow the [Pico setup guide](docs/stage-07.md) to prepare two nodes with distinct IDs and the same firmware revision.
+2. On both nodes open **Settings → Survey** and select the same location ID. Start **Run RX** first. On the transmitter select **20 probes**, open **Run TX** and press SEND.
+3. Copy each board’s `survey_log.csv` to a different filename. From the repository root run the analyzer on your computer.
+
+```sh
+python tools/survey_analyze.py node1.csv node2.csv --out summary.csv
+```
+
+For example, if 18 of 20 probes arrive and 15 replies return, forward delivery is **90%** and round-trip success is **75%**. These are illustrative numbers. See the [survey guide](docs/survey.md) for the log format, timing and interpretation.
+
+**Without hardware**, run `python tools/check.py` with Python 3.11 or newer to verify the archived files and simulate two nodes.
 
 ## Check a node
 
@@ -16,7 +32,7 @@ Stage 06 adds a way to check two things in the field. Is the GPS position still 
 2. Open **Location → Send Live GPS**. The satellite count shows search progress. A valid fix must be younger than ten seconds. BACK cancels the search.
 3. Open **Settings → Device Info**. **Noise** samples current channel RSSI about once a second. A nearby transmission can raise it even when no packet is decoded. **RSSI** and **SNR** describe the last received packet, including an ACK.
 
-See the [stage guide](docs/stage-06.md) for driver versions, GPS limitations and example packets.
+See the [stage guide](docs/stage-07.md) for driver versions, GPS limitations and example packets.
 
 ## Try Morse input
 
@@ -29,7 +45,7 @@ Start at the main menu, in a submenu using the shared input loop, or with the di
 | Press SEND | Attempt to send `TYPE:MOR|MSG:A` and stay in the mode. |
 | Hold and release MORSE again | Exit the mode. |
 
-The [stage guide](docs/stage-06.md) explains when the shortcut is available and how to interpret the cues. The interface still needs the OLED to initialize at boot.
+The [stage guide](docs/stage-07.md) explains when the shortcut is available and how to interpret the cues. The interface still needs the OLED to initialize at boot.
 
 ## Follow a message
 
@@ -55,12 +71,13 @@ The sender uses MID for the transmission number and reserves ID for the preset c
 
 ## Run the prototype
 
-- [Setup and pin assignments](docs/stage-06.md) covers the Pico connections, boot checks and controls.
+- [Setup and pin assignments](docs/stage-07.md) covers the Pico connections, boot checks and controls.
 - [Verification](docs/verification.md) explains the desktop tests, bench checks and limitations.
 - [Development history](CHANGELOG.md) links the archived stages.
 
 | Firmware | Role |
 | --- | --- |
+| [survey.py](firmware/survey.py) | Probe scheduling, reply matching and CSV logging |
 | [main.py](firmware/main.py) | Startup, menus, feedback and payload construction |
 | [gps_driver.py](firmware/gps_driver.py) | Background polling, coordinate conversion and persistent storage |
 | [lora_driver.py](firmware/lora_driver.py) | SX1278 configuration, packet I/O and CRC checks |

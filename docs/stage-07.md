@@ -1,24 +1,17 @@
-# Stage 06 · Device settings and diagnostics
+# Stage 07 · Two-node LoRa surveys
 
-[Overview](../README.md) · [Desktop and bench checks](verification.md) · [Stage 05](https://github.com/dihindubandara/rescue-link/tree/v0.5.0)
+[Overview](../README.md) · [Desktop and bench checks](verification.md) · [Stage 06](https://github.com/dihindubandara/rescue-link/tree/v0.6.0)
 
 ## Reproduce the snapshot
 
-This checkout preserves `main18.py` as `firmware/main.py`. Each commit uses the filenames expected by the Pico imports. The firmware bytes, including comments and indentation, match the original Older Versions archive. Driver pairings are inferred from the available methods and archive timestamps. There is no per-board deployment manifest.
+**main19.py · survey-1 · 433 MHz**
 
-| Application | GPS module | LoRa module | Change |
-| --- | --- | --- | --- |
-| main13.py | gps_driver2.py | lora_driver2.py | Settings and GPS freshness |
-| main14.py | gps_driver2.py | lora_driver2.py | Continuous Blind Morse input |
-| main15.py | gps_driver3.py | lora_driver2.py | GPS sleep experiment |
-| main16.py | gps_driver4.py | lora_driver2.py | UART diagnostics and inbox labels |
-| main17.py | gps_driver4.py | lora_driver3.py | Live channel level |
-| main18.py | gps_driver4.py | lora_driver3.py | Repeated archive snapshot |
+This checkout uses main19.py, gps_driver4.py and lora_driver4.py from Older Versions under their import names. Pairings follow the earlier GPS driver and the raw register methods required by the survey code. The archive has no exact deployment manifest. Only Latest contains survey.py, survey_analyze.py and their two original tests. Those files are shared here unchanged.
 
-The [changelog](../CHANGELOG.md) links earlier commits. Use the entire firmware directory from one commit to keep its driver interfaces together.
+See the [survey procedure](survey.md) and [revision history](../CHANGELOG.md). The [checksum manifest](stage-07.sha256) covers all ten original files. Keep the tools and tests on the desktop.
 
 1. Start with the [desktop tests](verification.md) for a reproducible exchange without radio hardware.
-2. For a bench setup, use two MicroPython Picos with compatible SX1278 modules, antennas and the peripherals below. Back up each filesystem. Copy the five supporting modules from [firmware](../firmware/) to each board root.
+2. For a bench setup, use two MicroPython Picos with compatible SX1278 modules, antennas and the peripherals below. Back up each filesystem. Copy the six supporting modules from [firmware](../firmware/) to each board root.
 3. The archived source identifies NODE1. In a separate deployment copy for the second board, set `NODE_ID` to `"NODE2"`. Copy each board’s `main.py` last. Keep both boards on the same protocol revision.
 4. Verify the radio self-test on each board. Skipping an error with SEND leaves the radio unavailable. Use synthetic positions for demonstrations. Only operate where the selected radio settings are permitted.
 
@@ -64,7 +57,7 @@ The incoming SOS footer reads `SEND=dismiss`. Dismissing the popup does not tran
 
 The outgoing SOS heading starts at x=20, y=10 on the 128 × 64 display. The GPS search screen leaves a blank line above “SOS still works”. The text renderer clamps the left position to zero for oversized centered strings without wrapping them.
 
-On SOS success the screen shows “SOS SENT”. On failure it shows “No Ack Received” and “Message Not Sent”. The same failure display covers a local transmit problem and a lost reply. The latter can occur even when the other node has the message.
+On SOS success the screen shows “SOS SENT”. On failure it shows “No ACK Received” and “Not Confirmed”. The same failure display covers a local transmit problem and a lost reply. The latter can occur even when the other node has the message.
 
 ## Radio and packet format
 
@@ -82,7 +75,7 @@ At startup the driver checks the version register for 0x12. The application swit
 | SLOT, LAT, LON | Saved slot name where applicable and coordinates |
 | ACK | Number echoed by the receiving node |
 
-Use the same revision on both nodes. MID identifies the transmission and ID identifies a preset such as MSG02. The OLED text “Message Not Sent” also appears if the receiver got the packet but the reply was lost. Check the peer inbox before interpreting that notice. The radio and GPS continue to be polled inside incoming alert and inbox detail loops. Blocking tones and screen delays can still postpone other work.
+Use the same revision on both nodes. MID identifies the transmission and ID identifies a preset such as MSG02. The OLED text “Not Confirmed” also appears if the receiver got the packet but the reply was lost. Check the peer inbox before interpreting that notice. The radio and GPS continue to be polled inside incoming alert and inbox detail loops. Blocking tones and screen delays can still postpone other work.
 
 ## Limits of the acknowledgement
 

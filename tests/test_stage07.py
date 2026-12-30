@@ -1,4 +1,4 @@
-"""Desktop checks for the archived Stage 06 build. No Pico required."""
+"""Desktop checks for the archived Stage 07 build. No Pico required."""
 import importlib.util
 import io
 import sys
@@ -43,12 +43,12 @@ def boot(display_failures=0):
     display = modules["ssd1306"].SSD1306_I2C
     display.side_effect = [OSError("display unavailable")] * display_failures + [MagicMock()]
     with patch.dict(sys.modules, modules):
-        for name in ("morse", "messages", "gps_driver", "lora_driver"):
+        for name in ("survey", "morse", "messages", "gps_driver", "lora_driver"):
             sys.modules[name] = load(name)
         return load("main")
 
 
-class Stage06(unittest.TestCase):
+class Stage07(unittest.TestCase):
     def setUp(self):
         self.output = io.StringIO()
         self.enterContext(redirect_stdout(self.output))
@@ -265,7 +265,7 @@ class Stage06(unittest.TestCase):
         with patch.object(self.app, "message_flash") as flash, \
                 patch.object(self.app, "beep_error") as error:
             self.app.trigger_sos()
-            flash.assert_called_once_with(["No Ack Received", "Message Not Sent"], 1500)
+            flash.assert_called_once_with(["No ACK Received", "Not Confirmed"], 1500)
             self.assertEqual(error.call_count, 1)
 
     def test_morse(self):
@@ -308,7 +308,7 @@ class Stage06(unittest.TestCase):
         self.assertEqual(a._summarize_incoming({"type": "SOS", "text": "TYPE:SOS"}), ["Emergency"])
         with patch.object(a, "message_flash") as flash:
             a.flash_send_result(False, ["Sent"])
-            flash.assert_called_once_with(["No Ack Received", "Message Not Sent"], 1500)
+            flash.assert_called_once_with(["No ACK Received", "Not Confirmed"], 1500)
 
     def test_receive_during_popup(self):
         a = self.app
@@ -454,7 +454,7 @@ class Stage06(unittest.TestCase):
         Path(a.SETTINGS_FILE).write_text("{")
         self.assertEqual(a._load_settings(), a.DEFAULT_SETTINGS)
         Path(a.SETTINGS_FILE).write_text('{"brightness": 40}')
-        self.assertEqual(a._load_settings(), {"brightness": 40, "encoder_inverted": False})
+        self.assertEqual(a._load_settings(), dict(a.DEFAULT_SETTINGS, brightness=40))
 
     def test_clear_one_and_all(self):
         gps = self.app.gps
@@ -522,6 +522,63 @@ class Stage06(unittest.TestCase):
             self.assertEqual(a._device_info_lines()[-3:], ["RSSI: -91 dBm", "SNR: -2.0 dB", "Noise: -110 dBm"])
             self.assertEqual(a._device_info_lines()[-1], "Noise: -104 dBm")
             read.assert_called_with(0x1B)
+
+    def test_survey_packet_routing(self):
+        a = self.app
+        packet = a.survey.build_probe("NODE2", 42, 3, 20, 5).encode()
+        a.handle_incoming_packet(packet)
+        self.assertEqual(a._survey_q, [])
+        a._survey_active = True
+        a._rx_rssi_raw, a._rx_snr_raw = 60, 248
+        a.handle_incoming_packet(packet)
+        fields, rssi, snr, _ = a._survey_take("SVY")
+        self.assertEqual((fields["S"], fields["Q"], rssi, snr), ("42", "3", 60, 248))
+        self.assertEqual(a._message_history, [])
+        self.assertEqual(a._pending_incoming, [])
+
+    def test_survey_defaults_and_cycle(self):
+        a = self.app
+        a._settings.update(survey_loc=100, survey_n=10)
+        self.assertEqual(a._survey_cfg(), (1, 50))
+        for count in (100, 20, 50):
+            a._survey_cycle_count()
+            self.assertEqual(a._load_settings()["survey_n"], count)
+
+    def test_cancel_before_transmission(self):
+        a = self.app
+        a._lora_ready = True
+        with patch.object(a, "wait_menu_event", return_value="back"), patch.object(a.lora, "send") as send:
+            a.survey_run("T")
+            send.assert_not_called()
+        self.assertEqual(a._settings["survey_run"], 0)
+        self.assertFalse(Path(a.SURVEY_FILE).exists())
+
+    def test_survey_exception_restores_radio(self):
+        a = self.app
+        a._lora_ready = True
+        with patch.object(a.survey, "run_rx", side_effect=OSError), patch.object(a.lora, "recv") as recv:
+            a.survey_run("R")
+            recv.assert_called_once()
+        self.assertFalse(a._survey_active)
+
+    def test_stopped_receiver_writes_metadata(self):
+        a = self.app
+        a._lora_ready = True
+        with patch.object(a, "wait_for_event", return_value="back"), patch.object(a, "_survey_finish_screen"):
+            a.survey_run("R")
+        log = Path(a.SURVEY_FILE).read_text()
+        self.assertIn("fw=" + a.FW_TAG, log)
+        self.assertIn("done=0", log)
+        self.assertIn("role=R", log)
+        self.assertFalse(a._survey_active)
+
+    def test_low_flash_preserves_serial_output(self):
+        a = self.app
+        with patch("os.statvfs", return_value=(512, 0, 0, 1)):
+            saved = a._survey_save("T", {"stats": {}, "done": False, "rows": []}, 7, 2, 20, 3000)
+        self.assertFalse(saved)
+        self.assertFalse(Path(a.SURVEY_FILE).exists())
+        self.assertIn("run=7", self.output.getvalue())
 
 
 if __name__ == "__main__":
