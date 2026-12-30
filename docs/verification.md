@@ -15,6 +15,7 @@ sha256sum -c docs/stage-04.sha256
 | --- | ---: | --- |
 | main5.py | 29 | Two-way radio and inbox |
 | main6.py | 30 | Separate message identifiers |
+| main7.py | 31 | OLED feedback |
 
 Each count belongs to the test suite in that revision. The suites share tests, so the counts are not cumulative. Run the suite from the desired commit.
 

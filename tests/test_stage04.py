@@ -303,5 +303,12 @@ class Stage04(unittest.TestCase):
             a.menu_inbox()
         self.assertTrue(a._message_history[0]["read"])
 
+    def test_sos_summary_and_send_notice(self):
+        a = self.app
+        self.assertEqual(a._summarize_incoming("SOS", "TYPE:SOS"), ["Emergency"])
+        with patch.object(a, "message_flash") as flash:
+            a.flash_send_result(False, ["Sent"])
+            flash.assert_called_once_with(["No Ack Received", "Message Not Sent"], 1500)
+
 if __name__ == "__main__":
     unittest.main()

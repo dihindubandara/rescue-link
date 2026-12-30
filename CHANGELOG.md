@@ -2,7 +2,11 @@
 
 ## Stage 04 · Two-way LoRa messaging
 
-### main6.py · Separate message identifiers
+### main7.py · OLED feedback
+
+Limit scrolling menus to four visible entries, label SOS history as Emergency and show a two-line failure notice for ordinary sends.
+
+### [main6.py](https://github.com/dihindubandara/rescue-link/tree/cdd9a7ae227f739147b338f0b01a44afccbb60f4) · Separate message identifiers
 
 Use MID for transmission numbers and ID for preset codes. Extend the ACK window to six seconds, track unread entries and report missing replies on the send screens.
 

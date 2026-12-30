@@ -4,7 +4,7 @@
 
 ## Reproduce the snapshot
 
-This revision preserves `main6.py` as `main.py`. The historical driver pairing is inferred from the imports and APIs. `lora_driver1.py` is the first archived radio driver with modem settings, continuous reception and packet polling. `gps_driver1.py` provides the cached fix and named slots used here. Both are stored under the module names the application imports.
+This revision preserves `main7.py` as `main.py`. The historical driver pairing is inferred from the imports and APIs. `lora_driver1.py` is the first archived radio driver with modem settings, continuous reception and packet polling. `gps_driver1.py` provides the cached fix and named slots used here. Both are stored under the module names the application imports.
 
 1. Start with the [desktop tests](verification.md) for a reproducible exchange without radio hardware.
 2. For a bench setup, use two MicroPython Picos with compatible SX1278 modules, antennas and the peripherals below. Back up each filesystem. Copy the five supporting modules from [firmware](../firmware/) to each board root.
@@ -26,7 +26,7 @@ At startup the driver checks the version register for 0x12. The application swit
 | SLOT, LAT, LON | Saved slot name where applicable and coordinates |
 | ACK | Number echoed by the receiving node |
 
-Earlier main5.py packets used ID twice for presets. The last value won, producing a nonnumeric reply such as ACK:MSG02. This revision uses MID for the transmission number. A preset payload can now carry ID:MSG02 independently. Do not mix the two formats.
+Earlier main5.py packets used ID twice for presets. The last value won, producing a nonnumeric reply such as ACK:MSG02. This revision uses MID for the transmission number. A preset payload can now carry ID:MSG02 independently. Do not mix the two formats. The OLED text “Message Not Sent” also appears if the receiver got the packet but the reply was lost. Check the peer inbox before interpreting that notice.
 
 ## Limits of the acknowledgement
 

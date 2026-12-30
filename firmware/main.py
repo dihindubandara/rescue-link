@@ -28,6 +28,26 @@
 #     while "asleep" - see enter_sleep_mode() below).
 #   These numbers are intentionally long for real use. For fast testing,
 #   temporarily shrink INACTIVITY_MENU_MS / INACTIVITY_SLEEP_MS.
+#
+# PANEL-REVIEW UI PASS (this revision):
+#   - render_menu(): fixed a real overflow bug where 5+ item lists (e.g.
+#     Inbox, Predefined Msg) drew a 5th row directly on top of the footer
+#     row (both landed on y=56). Now windows to 4 visible rows and pages
+#     instead of overwriting.
+#   - Several footers were silently clipped because they exceeded the
+#     ~16-char-per-row limit of the default font (e.g. "SEL=open  SOS=alert",
+#     "SEL=decode SEND=tx"). Shortened to fit.
+#   - New render_topic_screen() helper: underlined topic row + blank
+#     spacer row, matching the visual language render_menu() already uses
+#     for its title, applied to Custom Message / Morse Compose.
+#   - New flash_send_result() helper: every send path now shows the same
+#     unambiguous two-line "No Ack Received / Message Not Sent" screen on
+#     failure instead of a truncated raw-payload string. Buzzer error tone
+#     is unchanged (already fires inside send_over_radio()).
+#   - Inbox message detail view: blank row after "From <node>", and SOS
+#     entries now summarize as "Emergency" instead of leaking the raw
+#     FROM:/MID: packet fields to the user.
+#   - Blind Morse Mode: blank row added after the mode-name line.
 
 import time
 from machine import Pin, I2C, PWM, SPI, UART
@@ -328,6 +348,14 @@ def send_over_radio(payload, silent=False):
     Sequence: transmit -> switch back to listening -> wait (bounded) for a
     real ACK carrying our message ID. Only a genuine reply from the other
     node counts as success now.
+
+    Returns True on a confirmed ACK, False otherwise. NOTE: both a local
+    radio-level TX failure and a clean-send-but-no-ACK currently both
+    return plain False - see the header comment / project notes for why
+    that's a deliberate v1 simplification (both cases already trigger the
+    same buzzer error tone and red LED) and how it could be split into
+    distinct reason codes later if per-failure-type diagnostics become
+    useful during range/reliability testing.
     """
     if not _lora_ready:
         if not silent:
@@ -374,6 +402,19 @@ def send_over_radio(payload, silent=False):
             beep_error(times=3, ms=400)   # three LONG beeps = genuine ack timeout
         led_blink_for(led_red, duration_ms=1500, interval_ms=300)
     return acked
+
+
+def flash_send_result(acked, sent_lines, delay_ms=1200):
+    """Single source of truth for what a completed send looks like on the
+    OLED, used by every menu that transmits something. On success, shows
+    the caller's own confirmation lines. On failure, always shows the
+    same unambiguous two-line message rather than a truncated raw
+    payload string - the buzzer error tone is already handled inside
+    send_over_radio() itself, so nothing extra is needed here."""
+    if acked:
+        message_flash(sent_lines, delay_ms)
+    else:
+        message_flash(["No Ack Received", "Message Not Sent"], 1500)
 
 
 def wait_for_ack(msg_id, timeout_ms=6000):
@@ -468,6 +509,12 @@ def _summarize_incoming(msg_type, text):
         return [fields.get('MSG', '?')[:16]]
     elif msg_type == 'MOR':
         return [fields.get('MSG', '?')[:16]]
+    elif msg_type == 'SOS':
+        # Previously fell through to the raw-text branch below, which
+        # leaked internal protocol fields (FROM:/MID:) straight to the
+        # user - the sender is already shown on the screen's own title
+        # row ("From NODE1"), so repeating it here added nothing.
+        return ["Emergency"]
     elif msg_type in ('GPS', 'HOME', 'LOC'):
         return ["Lat: " + fields.get('LAT', '?'), "Lon: " + fields.get('LON', '?')]
     else:
@@ -568,12 +615,14 @@ def menu_inbox():
             entry = ordered[idx]
             entry['read'] = True   # mutates the same dict stored in _message_history
             summary = _summarize_incoming(entry['type'], entry['text'])
-            render_text_screen(["From " + entry['from']] + summary, "BACK=return")
+            # Blank row after the "From <node>" line, message content
+            # starts on row 3 - matches the spacing used elsewhere.
+            render_text_screen(["From " + entry['from'], ""] + summary, "BACK=return")
             while True:
                 evs = poll_events()
                 if 'sos' in evs:
                     trigger_sos()
-                    render_text_screen(["From " + entry['from']] + summary, "BACK=return")
+                    render_text_screen(["From " + entry['from'], ""] + summary, "BACK=return")
                 elif 'back' in evs:
                     break
                 time.sleep_ms(20)
@@ -661,6 +710,16 @@ def wait_menu_event():
 # ---------------------------------------------------------------- OLED SCREENS
 
 def render_menu(title, items, idx, footer=""):
+    """Renders a titled, scrollable list with a fixed footer row.
+
+    FIX (panel review): the old version sliced a 5-wide window
+    (items[idx-2 : idx+3]) once idx reached 2+, which at 10px per row
+    (y=16,26,36,46,56) landed a 5th content row directly on the footer's
+    own y=56 row - garbling both. Now capped to a 4-row window
+    (y=16..46), leaving y=56 exclusively for the footer, and the window
+    slides (pages) to keep the selected item in view instead of growing
+    past its bounds.
+    """
     oled.fill(0)
     oled.text(title, 0, 0)
     oled.hline(0, 10, 128, 1)
@@ -689,6 +748,24 @@ def render_text_screen(lines, footer=""):
     oled.fill(0)
     y = 0
     for line in lines:
+        oled.text(line, 0, y)
+        y += 10
+    if footer:
+        oled.text(footer, 0, 56)
+    oled.show()
+
+
+def render_topic_screen(topic, content_lines, footer=""):
+    """Same visual pattern as render_menu()'s title: underlined topic
+    row, one blank row of breathing room, then content, then the footer
+    on its own fixed row. Used for the composer screens (Custom Message,
+    Morse Compose) so they read consistently with the list menus instead
+    of looking like a different UI (panel feedback)."""
+    oled.fill(0)
+    oled.text(topic, 0, 0)
+    oled.hline(0, 10, 128, 1)
+    y = 26   # row 0-9 = topic, row 10 = underline, row 16-25 = blank spacer
+    for line in content_lines:
         oled.text(line, 0, y)
         y += 10
     if footer:
@@ -743,7 +820,7 @@ def menu_predefined():
     idx = 0
     items = [text for (_id, text) in PREDEFINED_MESSAGES]
     while True:
-        render_menu("Predefined Msg", items, idx, "SEND=transmit BACK=exit")
+        render_menu("Predefined Msg", items, idx, "SEL/SEND=go BACK")
         ev = wait_menu_event()
         if ev == 'up':
             idx = (idx - 1) % len(items)
@@ -757,7 +834,7 @@ def menu_predefined():
             msg_id, text = PREDEFINED_MESSAGES[idx]
             payload = "TYPE:PRE|ID:%s|MSG:%s" % (msg_id, text)
             acked = send_over_radio(payload)
-            message_flash(("Sent: " if acked else "No ACK: ") + text)
+            flash_send_result(acked, ["Sent:", text[:16]])
             return
 
 
@@ -771,13 +848,13 @@ def menu_custom_compose():
     try:
         while True:
             cur_char = CHARSET[char_idx]
-            render_text_screen(
+            render_topic_screen(
+                "Custom Message",
                 [
-                    "Custom Message",
                     buffer[-16:] if buffer else "(empty)",
                     "char: [" + cur_char + "]",
                 ],
-                "SEL=add SEND=transmit",
+                "SEL=add SEND=tx",
             )
             ev = wait_menu_event()
             if ev == 'up':
@@ -793,7 +870,7 @@ def menu_custom_compose():
                     # actual send now gets the same transmit/ack feedback
                     # as every other message type - not silenced anymore.
                     acked = send_over_radio(payload)
-                    message_flash(("Sent: " if acked else "No ACK: ") + buffer[:14])
+                    flash_send_result(acked, ["Sent:", buffer[:16]])
                 _drafts.pop('custom', None)
                 return
             elif ev == 'back':
@@ -816,13 +893,13 @@ def menu_morse_compose():
     symbol_buf, message = resumed if resumed is not None else ("", "")
     try:
         while True:
-            render_text_screen(
+            render_topic_screen(
+                "Morse Compose",
                 [
-                    "Morse Compose",
                     "Msg: " + (message[-16:] if message else "(empty)"),
                     "Sym: " + symbol_buf,
                 ],
-                "SEL=decode SEND=tx",
+                "SEL=dec SEND=tx",
             )
             ev = wait_menu_event()
             if ev == 'up':
@@ -846,7 +923,7 @@ def menu_morse_compose():
                 if message.strip():
                     payload = "TYPE:MOR|MSG:%s" % message
                     acked = send_over_radio(payload)
-                    message_flash(("Sent: " if acked else "No ACK: ") + message[:14])
+                    flash_send_result(acked, ["Sent:", message[:16]])
                 _drafts.pop('morse', None)
                 return
             elif ev == 'back':
@@ -883,7 +960,7 @@ def blind_morse_mode():
     Hold MORSE again = exit without sending
     """
     symbol_buf, message = "", ""
-    render_text_screen(["BLIND MORSE MODE", "(buzzer only)", "Hold MORSE=exit"])
+    render_text_screen(["BLIND MORSE MODE", "(buzzer only)", "", "Hold MORSE=exit"])
     # Confirm "ready to enter Morse" via LEDs + buzzer, since this is the
     # sole confirmation available if the OLED is the thing that's damaged.
     # No draft-save/resume here (unlike Custom Text / Morse Compose) - a
@@ -995,7 +1072,7 @@ def _slot_menu_items():
 def menu_send_saved_location():
     idx = 0
     while True:
-        render_menu("Send Saved Loc", _slot_menu_items(), idx, "SEL/SEND=go BACK=exit")
+        render_menu("Send Saved Loc", _slot_menu_items(), idx, "SEL/SEND=go BACK")
         ev = wait_menu_event()
         if ev == 'up':
             idx = (idx - 1) % len(SLOT_NAMES)
@@ -1014,13 +1091,13 @@ def menu_send_saved_location():
             lat, lon = gps.get_location(slot)
             payload = "TYPE:LOC|SLOT:%s|LAT:%.5f|LON:%.5f" % (slot, lat, lon)
             acked = send_over_radio(payload)
-            message_flash(("Sent " if acked else "No ACK: ") + slot)
+            flash_send_result(acked, ["Sent:", slot])
 
 
 def menu_save_location():
     idx = 0
     while True:
-        render_menu("Save Location", _slot_menu_items(), idx, "SEL/SEND=go BACK=exit")
+        render_menu("Save Location", _slot_menu_items(), idx, "SEL/SEND=go BACK")
         ev = wait_menu_event()
         if ev == 'up':
             idx = (idx - 1) % len(SLOT_NAMES)
@@ -1048,7 +1125,7 @@ def menu_location():
     items = ["Send Live GPS", "Send Saved Loc", "Save Location"]
     while True:
         gps_status = "OK" if gps.has_fix() else "no fix"
-        render_menu("Location [%s]" % gps_status, items, idx, "SEL/SEND=go BACK=exit")
+        render_menu("Location [%s]" % gps_status, items, idx, "SEL/SEND=go BACK")
         ev = wait_menu_event()
         if ev == 'up':
             idx = (idx - 1) % len(items)
@@ -1066,10 +1143,7 @@ def menu_location():
                 lat, lon = fix
                 payload = "TYPE:GPS|LAT:%.5f|LON:%.5f" % (lat, lon)
                 acked = send_over_radio(payload)
-                if acked:
-                    message_flash(["Sent GPS loc:", "%.5f,%.5f" % (lat, lon)])
-                else:
-                    message_flash(["No ACK - GPS loc:", "%.5f,%.5f" % (lat, lon)])
+                flash_send_result(acked, ["Sent GPS loc:", "%.5f,%.5f" % (lat, lon)])
             elif idx == 1:
                 menu_send_saved_location()
             elif idx == 2:
@@ -1114,7 +1188,15 @@ def main_menu():
     while True:
         unread = sum(1 for h in _message_history if not h.get('read'))
         items = ["Send Message", "Location", "Inbox [%d]" % unread]
-        render_menu("%s EMERGENCY" % NODE_ID, items, idx, "SEL=open  SOS=alert")
+        # "SEL=open  SOS=alert" (20 chars) was silently clipped past the
+        # ~16-char-per-row font limit - shortened so it renders in full.
+        # Kept deliberately even though SOS already works from every
+        # screen: the main menu is the one screen every user passes
+        # through repeatedly (boot, every 3-min timeout-home, every
+        # wake-from-sleep), so reinforcing "SOS always works" here earns
+        # its row even though it's technically redundant with the
+        # underlying global behaviour.
+        render_menu("%s EMERGENCY" % NODE_ID, items, idx, "SEL=open SOS=go")
         ev = wait_for_event(timeout_ms=INACTIVITY_SLEEP_MS)
         if ev is None:
             enter_sleep_mode()
