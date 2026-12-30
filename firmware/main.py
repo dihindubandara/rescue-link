@@ -3,12 +3,11 @@
 #
 # Real SX1278 (LoRa) and NEO-6M (GPS) hardware wired in - see the HARDWARE
 # section below for the driver setup, and lora_driver.py / gps_driver.py
-# for the drivers themselves. lora_driver.SimpleLoRa is intentionally
-# minimal (matched to this project's earlier Wokwi simulation) - swap it
-# for a full driver (e.g. the community 'sx127x' library) once you need
-# real modem configuration; main.py only calls begin()/send(), so the
-# swap is a drop-in change. gps_driver.GPSReader does real NMEA parsing,
-# so it needs no changes for real hardware vs simulation.
+# for the drivers themselves. lora_driver.SimpleLoRa is a real driver -
+# frequency/bandwidth/spreading factor/coding rate/sync word are all
+# genuinely configured, not the earlier Wokwi-simulation-matched
+# placeholder. gps_driver.GPSReader does real NMEA parsing, so it needs
+# no changes for real hardware vs simulation.
 #
 # CONTROL PHILOSOPHY (per project feedback):
 #   - Rotary encoder click = SELECT  -> confirm/open/add-char/decode-symbol
@@ -24,15 +23,13 @@
 # POWER / IDLE BEHAVIOUR:
 #   - 3 minutes with no input on ANY screen -> jump back to the main menu.
 #   - A further 30 seconds idle at the main menu -> OLED off, node goes into
-#     a low-poll "waiting for a message" idle loop, woken by any input.
-#     TODO: also wake on the LoRa DIO0 IRQ pin when a packet arrives - see
-#     enter_sleep_mode() below. Not yet wired since receiving isn't
-#     implemented in this build (send-only so far).
+#     a low-poll "waiting for a message" idle loop, woken by any input OR
+#     an incoming LoRa message (gps.poll()/drain_lora_rx() both still run
+#     while "asleep" - see enter_sleep_mode() below).
 #   These numbers are intentionally long for real use. For fast testing,
 #   temporarily shrink INACTIVITY_MENU_MS / INACTIVITY_SLEEP_MS.
 
 import time
-import urandom
 from machine import Pin, I2C, PWM, SPI, UART
 from ssd1306 import SSD1306_I2C
 import morse
@@ -111,7 +108,13 @@ _lora_spi = SPI(0, baudrate=5_000_000, polarity=0, phase=0,
 _lora_cs = Pin(17, Pin.OUT, value=1)
 _lora_reset = Pin(22, Pin.OUT, value=1)
 _lora_dio0 = Pin(26, Pin.IN)
-lora = SimpleLoRa(_lora_spi, _lora_cs, _lora_reset, _lora_dio0)
+lora = SimpleLoRa(_lora_spi, _lora_cs, _lora_reset, _lora_dio0,
+                   frequency=433.0, tx_power=17, sync_word=0x12)
+# NOTE: frequency, sync_word, spreading_factor, bandwidth, coding_rate all
+# default identically in lora_driver.py, and Node 2 runs an unmodified
+# copy of this file (only NODE_ID differs) - so both nodes match
+# automatically. If you ever override any of these here, override the
+# SAME way on both nodes, or they won't be able to hear each other at all.
 
 # ---------------------------------------------------------------- GPS (NEO-6M) via UART1
 # UART1 TX=GP20 (Pico->GPS RX, unused by the module but wired for
@@ -269,56 +272,253 @@ def led_heartbeat():
     led_pulse(led_green, 60)
 
 
-# ---------------------------------------------------------------- RADIO TRANSMIT (mocked)
+# ---------------------------------------------------------------- RADIO TRANSMIT + RECEIVE
+
+_lora_ready = False       # set True by _check_lora() once begin() genuinely succeeds
+_msg_seq = 0               # per-node outgoing message counter, used as the ACK-matching ID
+_ack_seen = set()          # IDs of our own messages that a real ACK has arrived for
+_pending_incoming = []     # messages received but not yet shown to the user
+_message_history = []      # persistent log of received messages, most recent last
+MAX_HISTORY = 10
+
+
+def next_msg_id():
+    global _msg_seq
+    _msg_seq = (_msg_seq + 1) % 10000
+    return _msg_seq
+
 
 def send_over_radio(payload, silent=False):
     """
     The ONLY place a message actually goes out over the air. Every
-    payload is tagged with this node's ID here (single point of change)
-    so messages are attributable once a second node exists.
+    payload is tagged with this node's ID and a unique message ID here
+    (single point of change) - the ID is what a real ACK from the other
+    node references, replacing the earlier random coin-flip.
 
     silent=True skips buzzer feedback only (used for SOS, which plays its
     own dedicated Morse pattern instead) - LED feedback still runs either way.
 
-    The actual SPI send to the SX1278 either succeeds or raises - if it
-    fails (radio not responding, wiring issue, etc.) that's a real,
-    immediate error, shown via the same error tone/LED as everything else.
-    If the SPI-level send succeeds, there's still no second node to
-    receive it yet, so delivery ACK success/failure is simulated
-    (~85% success) purely so the ACK LED/buzzer states are demonstrable
-    now instead of only after Node 2 exists.
+    Sequence: transmit -> switch back to listening -> wait (bounded) for a
+    real ACK carrying our message ID. Only a genuine reply from the other
+    node counts as success now.
     """
-    payload = "FROM:%s|%s" % (NODE_ID, payload)
-    print("[TX] " + payload)
-
-    if not silent:
-        beep_transmit_start()
-    led_green.value(1)          # solid green = transmitting
-    try:
-        tx_ok = lora.send(payload)
-    except Exception as e:
-        print("[LoRa] send failed:", e)
-        tx_ok = False
-    led_green.value(0)
-
-    if not tx_ok:
-        # Real radio-level failure (not the simulated ACK below) - the
-        # packet never actually left the chip.
+    if not _lora_ready:
         if not silent:
             beep_error(times=3, ms=400)
         led_blink_for(led_red, duration_ms=1500, interval_ms=300)
         return False
 
-    success = urandom.getrandbits(8) < 217   # ~85% simulated delivery ACK
-    if success:
+    msg_id = next_msg_id()
+    full_payload = "FROM:%s|ID:%d|%s" % (NODE_ID, msg_id, payload)
+    print("[TX] " + full_payload)
+
+    if not silent:
+        beep_transmit_start()
+    led_green.value(1)          # solid green = transmitting
+    try:
+        tx_ok = lora.send(full_payload)
+    except Exception as e:
+        print("[LoRa] send failed:", e)
+        tx_ok = False
+    led_green.value(0)
+    lora.recv()                 # always return to listening, sent or not
+
+    if not tx_ok:
+        # Real radio-level failure - the packet never actually left the chip.
+        if not silent:
+            beep_error(times=3, ms=400)
+        led_blink_for(led_red, duration_ms=1500, interval_ms=300)
+        return False
+
+    acked = wait_for_ack(msg_id, timeout_ms=3000)
+    if acked:
         if not silent:
             beep_ack_success()
         led_blink_for(led_green, duration_ms=1500, interval_ms=300)
     else:
         if not silent:
-            beep_error(times=3, ms=400)   # three LONG beeps = ack timeout
+            beep_error(times=3, ms=400)   # three LONG beeps = genuine ack timeout
         led_blink_for(led_red, duration_ms=1500, interval_ms=300)
-    return success
+    return acked
+
+
+def wait_for_ack(msg_id, timeout_ms=3000):
+    """Blocks (briefly, bounded) waiting for a real ACK referencing
+    msg_id. Still checks for SOS every tick - even a few seconds of
+    blind spot isn't acceptable for this device's most critical button."""
+    start = time.ticks_ms()
+    while time.ticks_diff(time.ticks_ms(), start) < timeout_ms:
+        if 'sos' in poll_events():
+            trigger_sos()
+        drain_lora_rx()
+        if msg_id in _ack_seen:
+            _ack_seen.discard(msg_id)
+            return True
+        time.sleep_ms(10)
+    return False
+
+
+def drain_lora_rx():
+    """Call every loop tick (already wired into wait_for_event(), same
+    pattern as gps.poll()). Cheap when idle - poll_receive() itself does
+    no SPI traffic unless DIO0 is actually high."""
+    if not _lora_ready:
+        return
+    raw = lora.poll_receive()
+    if raw is not None:
+        handle_incoming_packet(raw)
+
+
+def _parse_fields(text):
+    fields = {}
+    for part in text.split('|'):
+        if ':' in part:
+            k, v = part.split(':', 1)
+            fields[k] = v
+    return fields
+
+
+def handle_incoming_packet(raw):
+    try:
+        text = raw.decode()
+    except Exception:
+        return   # garbled/corrupt - already CRC-checked by the driver, but be defensive
+
+    if text.startswith("ACK:"):
+        fields = _parse_fields(text)
+        ack_id_str = text[4:].split('|', 1)[0]
+        try:
+            _ack_seen.add(int(ack_id_str))
+        except ValueError:
+            pass
+        return
+
+    fields = _parse_fields(text)
+    from_node = fields.get('FROM', '?')
+    msg_id = fields.get('ID')
+    msg_type = fields.get('TYPE', '?')
+
+    # Reply with a real ACK immediately, referencing the sender's own ID -
+    # bypasses send_over_radio() directly (an ACK never needs its own ACK).
+    if msg_id is not None and _lora_ready:
+        ack_payload = "ACK:%s|FROM:%s" % (msg_id, NODE_ID)
+        try:
+            lora.send(ack_payload)
+        except Exception as e:
+            print("[LoRa] ack send failed:", e)
+        lora.recv()   # back to listening
+
+    entry = {'from': from_node, 'type': msg_type, 'text': text, 'ts': time.ticks_ms()}
+    _pending_incoming.append(entry)
+    _message_history.append(entry)
+    if len(_message_history) > MAX_HISTORY:
+        _message_history.pop(0)   # drop the oldest once the log is full
+
+
+def _summarize_incoming(msg_type, text):
+    fields = _parse_fields(text)
+    if msg_type == 'PRE':
+        return [fields.get('MSG', '?')[:16]]
+    elif msg_type == 'TXT':
+        return [fields.get('MSG', '?')[:16]]
+    elif msg_type == 'MOR':
+        return [fields.get('MSG', '?')[:16]]
+    elif msg_type in ('GPS', 'HOME', 'LOC'):
+        return ["Lat: " + fields.get('LAT', '?'), "Lon: " + fields.get('LON', '?')]
+    else:
+        return [text[:16]]
+
+
+def show_incoming_message(entry):
+    """Interrupts whatever screen is active - same 'no blind spot'
+    principle already used for SOS. The ACK has already been auto-sent
+    by handle_incoming_packet() before this is even called."""
+    from_node = entry['from']
+    msg_type = entry['type']
+    text = entry['text']
+
+    if msg_type == 'SOS':
+        # Incoming Emergency Alert - repeating beep + flashing red LED
+        # UNTIL ACKNOWLEDGED, per the original project spec (no timeout -
+        # missing a real incoming emergency is far worse than requiring
+        # a deliberate dismiss). SOS is still checked here too - an
+        # incoming alert must never block YOUR OWN outgoing SOS.
+        render_text_screen(["!! INCOMING SOS !!", "from " + from_node], "SEND=acknowledge")
+        while True:
+            led_red.value(1)
+            beep(morse.ERROR_FREQ, 200)
+            led_red.value(0)
+            evs = poll_events()
+            if 'sos' in evs:
+                trigger_sos()
+                render_text_screen(["!! INCOMING SOS !!", "from " + from_node], "SEND=acknowledge")
+            elif 'transmit' in evs:
+                break
+            time.sleep_ms(400)
+        message_flash("Acknowledged")
+        return
+
+    # Regular incoming message - auto-dismisses after a while if nobody's
+    # there to see it, so the device doesn't get stuck showing a stale
+    # notification indefinitely if left unattended.
+    INCOMING_MSG_TIMEOUT_MS = 15_000
+    summary = _summarize_incoming(msg_type, text)
+    render_text_screen(["Msg from " + from_node] + summary, "SEND=dismiss")
+    beep(morse.CONFIRM_FREQ, 150)
+    led_pulse(led_green, 150)
+    start = time.ticks_ms()
+    while True:
+        evs = poll_events()
+        if 'sos' in evs:
+            trigger_sos()
+            render_text_screen(["Msg from " + from_node] + summary, "SEND=dismiss")
+            start = time.ticks_ms()   # give a fresh 15s to read it after handling SOS
+        elif 'transmit' in evs:
+            break
+        elif time.ticks_diff(time.ticks_ms(), start) >= INCOMING_MSG_TIMEOUT_MS:
+            break
+        time.sleep_ms(20)
+
+
+def menu_inbox():
+    """Review past received messages - lets you see something after its
+    15-second auto-display window (or a manual dismiss) has passed.
+    Newest message shown at the top."""
+    if not _message_history:
+        message_flash("Inbox empty")
+        return
+    idx = 0
+    while True:
+        ordered = list(reversed(_message_history))   # newest first
+        now = time.ticks_ms()
+        items = []
+        for h in ordered:
+            age_s = time.ticks_diff(now, h['ts']) // 1000
+            age_str = ("%ds ago" % age_s) if age_s < 60 else ("%dm ago" % (age_s // 60))
+            tag = "SOS " if h['type'] == 'SOS' else ""
+            items.append("%s%s %s" % (tag, h['from'], age_str))
+        render_menu("Inbox (%d)" % len(ordered), items, idx, "SEL=view BACK=exit")
+        ev = wait_menu_event()
+        if ev == 'up':
+            idx = (idx - 1) % len(ordered)
+        elif ev == 'down':
+            idx = (idx + 1) % len(ordered)
+        elif ev == 'back':
+            return
+        elif ev == 'sos':
+            trigger_sos()
+        elif ev == 'select':
+            entry = ordered[idx]
+            summary = _summarize_incoming(entry['type'], entry['text'])
+            render_text_screen(["From " + entry['from']] + summary, "any key=back")
+            while True:
+                evs = poll_events()
+                if 'sos' in evs:
+                    trigger_sos()
+                    render_text_screen(["From " + entry['from']] + summary, "any key=back")
+                elif evs:
+                    break
+                time.sleep_ms(20)
 
 
 # ---------------------------------------------------------------- EVENT POLLING
@@ -364,16 +564,24 @@ def poll_events():
 
 def wait_for_event(timeout_ms=None):
     """Block until an event happens (or timeout_ms elapses -> returns None).
-    Also drives the idle 'ready' heartbeat, and continuously drains the GPS
-    UART (see gps_driver.GPSReader.poll docstring) so it works on every
-    screen - a fix acquired while you're composing a message isn't lost."""
+    Also drives the idle 'ready' heartbeat, continuously drains the GPS
+    UART (a fix acquired while composing a message isn't lost), and
+    continuously drains incoming LoRa packets - an incoming message
+    interrupts whatever screen is active, same principle as SOS, but SOS
+    itself always takes priority over showing an incoming message."""
     start = time.ticks_ms()
     last_heartbeat = start
     while True:
         evs = poll_events()
         gps.poll()
+        drain_lora_rx()
+        if 'sos' in evs:
+            return 'sos'
+        if _pending_incoming:
+            show_incoming_message(_pending_incoming.pop(0))
+            continue
         if evs:
-            return 'sos' if 'sos' in evs else evs[0]
+            return evs[0]
         now = time.ticks_ms()
         if timeout_ms is not None and time.ticks_diff(now, start) >= timeout_ms:
             return None
@@ -680,8 +888,6 @@ def menu_messages():
 
 # ---------------------------------------------------------------- LOCATION MENU
 
-# ---------------------------------------------------------------- LOCATION MENU
-
 def acquire_gps_fix_interactive(action_label="Locating"):
     """
     Non-blocking GPS acquisition screen, used for BOTH 'Send Live GPS' and
@@ -807,10 +1013,12 @@ def enter_sleep_mode():
     """
     30s idle at the main menu -> turn the OLED off and drop into a
     low-poll loop, 'waiting for an incoming message from the other node'.
-    TODO once LoRa is wired: also wake on the SX1278's DIO0 IRQ pin when
-    a packet arrives, and surface it as an 'Incoming Emergency Alert'
-    (repeating beep + flashing red LED, per project feedback) instead of
-    silently returning to the main menu. Not simulated here - no radio yet.
+    The LoRa radio itself stays in RX_CONTINUOUS the whole time (that's
+    hardware state, unaffected by this software sleep loop) - and
+    drain_lora_rx() is still polled here, so a message arriving while
+    "asleep" wakes the device and displays normally via the same
+    show_incoming_message() flow used everywhere else, instead of
+    silently sitting unprocessed (and un-ACKed) until the next button press.
     """
     oled.poweroff()
     led_red.value(0)
@@ -819,6 +1027,12 @@ def enter_sleep_mode():
         if poll_events():
             break
         gps.poll()
+        drain_lora_rx()
+        if _pending_incoming:
+            oled.poweron()
+            show_incoming_message(_pending_incoming.pop(0))
+            oled.poweroff()
+            continue
         time.sleep_ms(100)   # slower poll while "asleep"
     oled.poweron()
 
@@ -827,9 +1041,9 @@ def enter_sleep_mode():
 
 def main_menu():
     idx = 0
-    items = ["Send Message", "Location"]
+    items = ["Send Message", "Location", "Inbox"]
     while True:
-        render_menu("N1 EMERGENCY", items, idx, "SEL=open  SOS=alert")
+        render_menu("%s EMERGENCY" % NODE_ID, items, idx, "SEL=open  SOS=alert")
         ev = wait_for_event(timeout_ms=INACTIVITY_SLEEP_MS)
         if ev is None:
             enter_sleep_mode()
@@ -849,6 +1063,8 @@ def main_menu():
                 menu_messages()
             elif idx == 1:
                 menu_location()
+            elif idx == 2:
+                menu_inbox()
 
 
 # ---------------------------------------------------------------- BOOT SELF-TEST
@@ -877,8 +1093,14 @@ def _check_buzzer():
 
 
 def _check_lora():
+    global _lora_ready
     try:
-        return lora.begin()   # reads RegVersion over SPI - real presence check
+        lora.begin()          # reads RegVersion over SPI - real presence check
+        lora.recv()            # start listening immediately - the radio spends
+                                # almost all its time in RX mode, only briefly
+                                # switching to TX to send something
+        _lora_ready = True
+        return True
     except LoRaError as e:
         print("[LoRa] begin failed:", e)
         return False
@@ -911,7 +1133,7 @@ SELF_TEST_ITEMS = [
 
 
 def boot_self_test():
-    lines = ["NODE 1 - LoRa Dev", "Starting..."]
+    lines = ["%s - LoRa Dev" % NODE_ID, "Starting..."]
     render_text_screen(lines)
     time.sleep_ms(500)
     for name, check_fn in SELF_TEST_ITEMS:

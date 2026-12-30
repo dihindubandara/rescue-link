@@ -1,12 +1,18 @@
 # Development history
 
+## Stage 04 · Two-way LoRa messaging
+
+### main5.py · Two-way radio and inbox
+
+Configure the SX1278, listen for incoming packets, acknowledge numeric IDs and retain the last ten messages. The first implementation uses a three-second reply window and reuses ID in presets.
+
 ## v0.3.0 · Stage 03 · GPS acquisition and saved locations
 
 ### OLED confirmations · main4.py
 
 - Separated live-send and save labels from their coordinate values while retaining single-line notices.
 - Preserved the GPS driver, storage format and radio payloads from the first revision.
-- Updated the [location guide](docs/stage-03.md) and [verification results](docs/verification.md).
+- Updated the [location guide](https://github.com/dihindubandara/rescue-link/blob/v0.3.0/docs/stage-03.md) and [verification results](https://github.com/dihindubandara/rescue-link/blob/v0.3.0/docs/verification.md).
 
 ### [Background polling · main3.py](https://github.com/dihindubandara/rescue-link/tree/42f74fc5cc319c4c48bf3c960ac21ab1c4153d62)
 

@@ -1,16 +1,36 @@
-# Stage 03 · Location guide
+# Stage 04 · Two-node guide
 
-[Overview](../README.md) · [Verification](verification.md) · [Previous prototype](https://github.com/dihindubandara/rescue-link/tree/v0.2.0)
+[Overview](../README.md) · [Desktop and bench checks](verification.md) · [Stage 03](https://github.com/dihindubandara/rescue-link/tree/v0.3.0)
 
-## Reproduce the build
+## Reproduce the snapshot
 
-The [first revision](https://github.com/dihindubandara/rescue-link/tree/42f74fc5cc319c4c48bf3c960ac21ab1c4153d62) uses `main3.py`. The current revision uses the original `main4.py`, `gps_driver1.py` and `lora_driver0.py` as `main.py`, `gps_driver.py` and `lora_driver.py`. Both revisions use identical GPS, radio, display, message and Morse modules.
+This revision preserves `main5.py` as `main.py`. The historical driver pairing is inferred from the imports and APIs. `lora_driver1.py` is the first archived radio driver with modem settings, continuous reception and packet polling. `gps_driver1.py` provides the cached fix and named slots used here. Both are stored under the module names the application imports.
 
-1. Use a Pico running MicroPython or an equivalent simulator with the expected peripheral models. Back up the board filesystem first.
-2. Copy all five support modules from [firmware](../firmware/) to the board root. Copy `main.py` last. Keep the filenames as published.
-3. Restart with a serial console open. The main menu reads **N1 EMERGENCY**. Press SEND to bypass a failed LoRa or GPS check for a UI demonstration. Bypassing a check does not repair the connection.
+1. Start with the [desktop tests](verification.md) for a reproducible exchange without radio hardware.
+2. For a bench setup, use two MicroPython Picos with compatible SX1278 modules, antennas and the peripherals below. Back up each filesystem. Copy the five supporting modules from [firmware](../firmware/) to each board root.
+3. The archived source identifies NODE1. In a separate deployment copy for the second board, set `NODE_ID` to `"NODE2"`. Copy each board’s `main.py` last. Keep both boards on the same protocol revision.
+4. Verify the radio self-test on each board. Skipping an error with SEND leaves the radio unavailable. Use synthetic positions for demonstrations. Only operate where the selected radio settings are permitted.
 
-This snapshot includes Python sources only. The custom Wokwi chip models and simulator wiring project are separate dependencies. The signal map below follows the code and does not specify power connections or level conversion.
+## Radio and packet format
+
+The application requests 433 MHz, 17 dBm and sync word 0x12. The driver defaults to 125 kHz bandwidth, SF7, coding rate 4/5, an eight-symbol preamble, explicit headers and CRC. These are software settings. No output power or range was measured here.
+
+At startup the driver checks the version register for 0x12. The application switches to continuous reception. A high DIO0 prompts a flag check. The driver discards CRC errors and requires RxDone before reading the FIFO. For outgoing packets the driver waits for TxDone with a nominal two-second timeout. The application returns to receive mode and waits for a numeric ACK after successful transmission.
+
+| Field | Meaning |
+| --- | --- |
+| FROM | Sending node label |
+| ID | Transmission number, wrapping after 9999 |
+| TYPE | PRE, TXT, MOR, SOS, GPS or LOC |
+| MSG | Preset text, custom text, decoded Morse or emergency message |
+| SLOT, LAT, LON | Saved slot name where applicable and coordinates |
+| ACK | Number echoed by the receiving node |
+
+The sender labels both the numeric transmission and the catalog code with ID. Parsing keeps the last value. A Need Water packet therefore elicits ACK:MSG02, which the sender cannot parse as an integer. Some screens still say Sent after a failure.
+
+## Limits of the acknowledgement
+
+Matching uses the number alone. The firmware does not check the reply sender against an expected peer. Unmatched ACKs can remain in memory until a number is reused. A late reply can therefore look like confirmation for a later send. The ten-entry history limit does not cap the separate queue of pending popups. Repeated packets may appear more than once.
 
 ## Cold-start recovery
 
@@ -28,7 +48,7 @@ A persistent alert means the firmware has not reached the normal self-test. Chec
 | Feedback | GP8 buzzer, GP9 red LED, GP10 green LED | PWM buzzer, digital indicators |
 | Encoder | GP11 CLK, GP12 DT, GP13 switch | Falling-edge interrupt on CLK |
 | SX1278 | GP16 MISO, GP17 CS, GP18 SCK, GP19 MOSI | SPI0, 5 MHz, mode 0 |
-| Radio control | GP22 reset, GP26 DIO0 | DIO0 is assigned. The driver polls the IRQ register over SPI. |
+| Radio control | GP22 reset, GP26 DIO0 | DIO0 signals packet arrival. The driver reads IRQ flags over SPI. |
 | NEO-6M | GP20 Pico TX → GPS RX, GP21 Pico RX ← GPS TX | UART1 at 9600 baud |
 
 ## Controls
@@ -57,17 +77,11 @@ Once cached, a fix has no age limit. A void sentence or loss of UART traffic lea
 
 The driver updates RAM first, writes `saved_locations.json.tmp`, then renames it to `saved_locations.json`. A failed rename can leave the new value visible in RAM while the old value remains on disk. After “Save failed!”, verify the stored position before using it. Missing or invalid JSON starts with empty slots. Existing JSON dictionaries are accepted without checking every slot value.
 
-The first revision draws each save or live-send confirmation on one line, which can clip coordinates on the 128-pixel display. The second draws the label at y=24 and the coordinates at y=34. Long signed coordinate pairs can still exceed the 16-character width. Single-line notices retain y=28.
-
-### Example serial output
-
-These examples use synthetic coordinates. The log is printed before the SPI transfer.
+### Example location packets
 
 ```text
-[TX] FROM:NODE1|TYPE:GPS|LAT:7.50000|LON:80.25000
-[TX] FROM:NODE1|TYPE:LOC|SLOT:Home2|LAT:7.50000|LON:80.25000
+FROM:NODE1|ID:2|TYPE:GPS|LAT:7.50000|LON:80.25000
+FROM:NODE1|ID:3|TYPE:LOC|SLOT:Home2|LAT:7.50000|LON:80.25000
 ```
 
-**Radio.** Startup expects register 0x42 to read 0x12. Sending writes the payload and polls for TxDone for up to one second. The driver does not set carrier frequency, spreading factor or bandwidth. There is no peer receive path. After local completion the application compares a random byte with 217 to choose feedback. This threshold says nothing about radio range.
-
-**Privacy.** The JSON files and serial console can contain precise coordinates. Keep both JSON files off GitHub. Use synthetic sentences for demonstrations and remove real locations from shared logs.
+The payloads are plain text. Keep real coordinates, saved location files and private serial logs out of shared demonstrations.

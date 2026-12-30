@@ -1,43 +1,40 @@
 # RescueLink
 
-**Stage 03 · GPS acquisition and saved locations**  
+**Stage 04 · Two-way LoRa messaging**  
 Raspberry Pi Pico · MicroPython · Individual Design Project, General Sir John Kotelawala Defence University
 
 RescueLink explores how people can exchange short messages and locations when cellular service and internet access are unavailable. The project grew out of Dihindu Bandara’s experience of a prolonged blackout in Kandy during Cyclone Ditwah.
 
-Stage 03 lets a user save a position while a GPS fix is available and send it later. The Pico reads GPS data during menu waits and while the display is asleep. Three named locations survive a restart when saved successfully.
+Stage 04 replaces the simulated delivery result with a reply from a second node. Each Pico listens for messages, replies automatically and keeps the ten most recent entries in memory. Presets, custom text, Morse messages, SOS alerts and GPS locations share the radio link.
 
 > [!WARNING]
-> **Experimental single-node build.** A “live” position can be stale. The radio driver targets a Wokwi model and delivery acknowledgements are simulated. Even the SOS confirmation can appear after a local timeout. Do not rely on this build for emergency communication.
+> **Experimental firmware.** A radio acknowledgement does not establish that a person read the message or that help is on the way. A missing reply leaves delivery uncertain. Do not rely on this prototype in an emergency.
 
-## Try the location workflow
+## Follow a message
 
-1. Open **Location → Save Location**. Pick **Home1**, **Home2** or **Emergency**. Use BACK to cancel the search if no fix is available.
-2. Check for the saved confirmation. After a restart, open **Send Saved Loc** and look for `[set]` beside the slot.
-3. Choose the slot to attempt transmission. The serial log identifies the slot and includes its coordinates. Use synthetic data for demonstrations.
+Suppose NODE1 sends the text `OK` to NODE2. The radio first reports local transmission completion. NODE1 then listens for up to 3 seconds for a matching acknowledgement (ACK).
 
 ```mermaid
-flowchart TD
-    UART["UART1 GPS sentences"] --> Cache["Last valid position in RAM"]
-    Cache --> Live["Send Live GPS"]
-    Cache --> Save["Save Location"]
-    Save --> Slots["Home1 · Home2 · Emergency"]
-    Slots -->|Successful write| Disk["saved_locations.json"]
-    Disk -->|Restart| Slots
-    Slots --> Saved["Send Saved Loc"]
-    Live --> TX["Local radio attempt"]
-    Saved --> TX
+sequenceDiagram
+    participant A as NODE1
+    participant B as NODE2
+    A->>B: FROM:NODE1|ID:1|TYPE:TXT|MSG:OK
+    B-->>A: ACK:1|FROM:NODE2
+    B->>B: Queue popup and update inbox
+    A->>A: Match reply to transmission 1
 ```
 
-**Send Live GPS** uses the last valid fix, even if it was acquired earlier. **Send Saved Loc** uses a named position and works without a current fix. Selecting the Emergency slot does not trigger SOS.
+The first preset implementation uses the same ID field twice. Use custom text to demonstrate the numeric ACK path.
 
-## Two display revisions
+## What the operator sees
 
-The [first revision](https://github.com/dihindubandara/rescue-link/tree/42f74fc5cc319c4c48bf3c960ac21ab1c4153d62) prints the label and coordinates together. The second puts the label above the coordinates. A save confirmation shows four decimal places, while the live-send screen shows five. Both packet formats retain five decimal places.
+- **Ordinary message** — SEND dismisses the popup. It also closes after about 15 seconds.
+- **SOS** — The alert repeats until the user presses SEND. This action dismisses the local alert. The automatic radio reply has already been attempted.
+- **Inbox** — The inbox lists recently received messages. Restarting clears message history. Saved GPS locations use separate persistent storage.
 
 ## Run the prototype
 
-- [Setup and pin assignments](docs/stage-03.md) covers the Pico connections, boot checks and controls.
+- [Setup and pin assignments](docs/stage-04.md) covers the Pico connections, boot checks and controls.
 - [Verification](docs/verification.md) explains the desktop tests, bench checks and limitations.
 - [Development history](CHANGELOG.md) links the archived stages.
 
@@ -45,7 +42,7 @@ The [first revision](https://github.com/dihindubandara/rescue-link/tree/42f74fc5
 | --- | --- |
 | [main.py](firmware/main.py) | Startup, menus, feedback and payload construction |
 | [gps_driver.py](firmware/gps_driver.py) | Background polling, coordinate conversion and persistent storage |
-| [lora_driver.py](firmware/lora_driver.py) | SX1278 register access, FIFO writes and transmit completion |
+| [lora_driver.py](firmware/lora_driver.py) | SX1278 configuration, packet I/O and CRC checks |
 | [messages.py](firmware/messages.py) | Six presets. The older MockGPS class remains in the file but is unused. |
 | [morse.py](firmware/morse.py) | Encoder, decoder and SOS timing |
 | [ssd1306.py](firmware/ssd1306.py) | Community OLED driver with original attribution |

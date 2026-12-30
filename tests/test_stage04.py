@@ -1,4 +1,4 @@
-"""Desktop checks for the archived Stage 03 build. No Pico required."""
+"""Desktop checks for the archived Stage 04 build. No Pico required."""
 import importlib.util
 import io
 import sys
@@ -48,7 +48,7 @@ def boot(display_failures=0):
         return load("main")
 
 
-class Stage03(unittest.TestCase):
+class Stage04(unittest.TestCase):
     def setUp(self):
         self.output = io.StringIO()
         self.enterContext(redirect_stdout(self.output))
@@ -58,9 +58,11 @@ class Stage03(unittest.TestCase):
         self.uart = self.app._gps_uart
 
     def test_radio_presence(self):
-        self.spi.read.side_effect = [b"\x12", b"\x00"]
-        self.assertTrue(self.app._check_lora())
-        self.assertFalse(self.app._check_lora())
+        with patch.object(self.app.lora, "_read", return_value=0x12):
+            self.assertTrue(self.app._check_lora())
+        self.assertTrue(self.app._lora_ready)
+        with patch.object(self.app.lora, "_read", return_value=0):
+            self.assertFalse(self.app._check_lora())
 
     def test_uart_activity_is_not_a_fix(self):
         self.uart.any.return_value = 0
@@ -172,38 +174,98 @@ class Stage03(unittest.TestCase):
         self.app.gps.poll()
         self.assertEqual(self.app.gps.get_cached_fix(), first)
 
-    def test_tx_timeout_skips_simulated_ack(self):
-        self.spi.read.return_value = b"\x00"
-        self.assertFalse(self.app.send_over_radio("test"))
-        self.app.urandom.getrandbits.assert_not_called()
+    def test_receive_flags(self):
+        radio = self.app.lora
+        radio.rx.value.return_value = 1
+        with patch.object(radio, "_get_irq_flags", side_effect=[0x60, 0x08, 0x40]), \
+                patch.object(radio, "_read_payload", return_value=b"ok") as read:
+            self.assertIsNone(radio.poll_receive())
+            self.assertIsNone(radio.poll_receive())
+            self.assertEqual(radio.poll_receive(), b"ok")
+            read.assert_called_once()
 
-    def test_tx_exception(self):
-        self.spi.write.side_effect = OSError("SPI unavailable")
-        self.assertFalse(self.app.send_over_radio("test"))
-        self.app.urandom.getrandbits.assert_not_called()
+    def test_driver_tx_timeout_and_success(self):
+        radio = self.app.lora
+        with patch.object(radio, "_read", return_value=0) as read:
+            self.assertFalse(radio.send("x", timeout_ms=10))
+            read.side_effect = [0, 8]
+            self.assertTrue(radio.send("x", timeout_ms=10))
 
-    def test_tx_done_then_simulated_ack(self):
-        self.spi.read.return_value = b"\x08"
-        self.app.urandom.getrandbits.side_effect = [216, 217]
-        self.assertTrue(self.app.send_over_radio("test"))
-        self.assertFalse(self.app.send_over_radio("test"))
-        self.spi.write.assert_any_call(b"FROM:NODE1|test")
+    def test_tx_failure_restores_receive(self):
+        self.app._lora_ready = True
+        with patch.object(self.app.lora, "send", side_effect=[False, OSError()]), \
+                patch.object(self.app.lora, "recv") as listen, \
+                patch.object(self.app, "wait_for_ack") as wait:
+            for _ in range(2):
+                self.assertFalse(self.app.send_over_radio("test"))
+            self.assertEqual(listen.call_count, 2)
+            wait.assert_not_called()
 
-    def test_predefined(self):
-        self.spi.read.return_value = b"\x08"
-        self.app.urandom.getrandbits.return_value = 0
-        for event in ("select", "transmit"):
-            with patch.object(self.app, "wait_menu_event", side_effect=["down", event]):
-                self.app.menu_predefined()
-        self.assertEqual(self.output.getvalue().splitlines(),
-                         ["[TX] FROM:NODE1|TYPE:PRE|ID:MSG02|MSG:Need Water"] * 2)
+    def link(self, drop_reply=False):
+        a, b = self.app, boot()
+        b.NODE_ID = "NODE2"
+        replies = []
+        for node in (a, b):
+            node._lora_ready = True
+            node.poll_events = lambda: []
+            node.lora = MagicMock()
 
-    def test_sos_after_timeout(self):
-        self.spi.read.return_value = b"\x00"
-        with patch.object(self.app, "message_flash") as flash:
+        def deliver(text):
+            b.handle_incoming_packet(text.encode())
+            return True
+
+        def reply(text):
+            if not drop_reply:
+                replies.append(text.encode())
+            return True
+
+        a.lora.send.side_effect = deliver
+        b.lora.send.side_effect = reply
+        a.lora.poll_receive.side_effect = lambda: replies.pop(0) if replies else None
+        return b
+
+    def test_two_node_exchange(self):
+        peer = self.link()
+        self.assertTrue(self.app.send_over_radio("TYPE:TXT|MSG:OK"))
+        peer.lora.send.assert_called_once_with("ACK:1|FROM:NODE2")
+        self.assertEqual(peer._message_history[0]["from"], "NODE1")
+        self.assertEqual(self.app._message_history, [])
+        self.assertEqual(self.app._ack_seen, set())
+
+    def test_preset_identifier(self):
+        peer = self.link()
+        ok = self.app.send_over_radio("TYPE:PRE|ID:MSG02|MSG:Need Water")
+        self.assertEqual(ok, False)
+        peer.lora.send.assert_called_once_with("ACK:MSG02|FROM:NODE2")
+
+    def test_lost_reply(self):
+        peer = self.link(drop_reply=True)
+        self.assertFalse(self.app.send_over_radio("TYPE:TXT|MSG:OK"))
+        self.assertEqual(len(peer._message_history), 1)
+        self.assertEqual(self.app.lora.poll_receive.call_count, 300)
+
+    def test_unmatched_ack_and_wrap(self):
+        a = self.app
+        a.handle_incoming_packet(b"ACK:invalid|FROM:NODE2")
+        self.assertEqual(a._ack_seen, set())
+        a.handle_incoming_packet(b"ACK:0|FROM:NODE2")
+        a._msg_seq = 9999
+        self.assertIn(a.next_msg_id(), a._ack_seen)
+
+    def test_history_eviction_and_pending_queue(self):
+        a = self.app
+        for n in range(11):
+            a.handle_incoming_packet(f"FROM:NODE2|TYPE:TXT|MSG:{n}".encode())
+        self.assertEqual(len(a._message_history), 10)
+        self.assertEqual(len(a._pending_incoming), 11)
+        self.assertTrue(a._message_history[0]["text"].endswith("MSG:1"))
+
+    def test_sos_timeout_feedback(self):
+        with patch.object(self.app, "message_flash") as flash, \
+                patch.object(self.app, "beep_error") as error:
             self.app.trigger_sos()
             flash.assert_called_once_with("SOS SENT", 1000)
-        self.spi.write.assert_any_call(b"FROM:NODE1|TYPE:SOS|MSG:EMERGENCY")
+            self.assertEqual(error.call_count, 0)
 
     def test_morse(self):
         m = self.app.morse
@@ -214,19 +276,19 @@ class Stage03(unittest.TestCase):
         self.assertEqual(m.decode_symbol("......"), "?")
 
     def test_display_startup_delay(self):
-        self.assertEqual(self.app.time.now, 415)  # 400 ms plus radio reset
+        self.assertEqual(self.app.time.now, 400)
         self.assertEqual(self.app.SSD1306_I2C.call_count, 1)
 
     def test_display_recovers_on_sixth_attempt(self):
         app = boot(5)
         self.assertEqual(app.SSD1306_I2C.call_count, 6)
-        self.assertEqual(app.time.now, 415 + 5 * 200)
+        self.assertEqual(app.time.now, 400 + 5 * 200)
         app.PWM.return_value.deinit.assert_not_called()
 
     def test_display_recovers_after_two_alerts(self):
         app = boot(7)
         self.assertEqual(app.SSD1306_I2C.call_count, 8)
-        self.assertEqual(app.time.now, 415 + 6 * 200 + 2 * 850)
+        self.assertEqual(app.time.now, 400 + 6 * 200 + 2 * 850)
         self.assertEqual(app._fail_buzzer.freq.call_count, 2)
         app._fail_buzzer.freq.assert_called_with(300)
         app._fail_buzzer.deinit.assert_called_once_with()
