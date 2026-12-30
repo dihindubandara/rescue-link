@@ -4,7 +4,7 @@
 
 ## Reproduce the snapshot
 
-This checkout preserves `main17.py` as `firmware/main.py`. Each commit uses the filenames expected by the Pico imports. The firmware bytes, including comments and indentation, match the original Older Versions archive. Driver pairings are inferred from the available methods and archive timestamps. There is no per-board deployment manifest.
+This checkout preserves `main18.py` as `firmware/main.py`. Each commit uses the filenames expected by the Pico imports. The firmware bytes, including comments and indentation, match the original Older Versions archive. Driver pairings are inferred from the available methods and archive timestamps. There is no per-board deployment manifest.
 
 | Application | GPS module | LoRa module | Change |
 | --- | --- | --- | --- |
@@ -13,6 +13,7 @@ This checkout preserves `main17.py` as `firmware/main.py`. Each commit uses the 
 | main15.py | gps_driver3.py | lora_driver2.py | GPS sleep experiment |
 | main16.py | gps_driver4.py | lora_driver2.py | UART diagnostics and inbox labels |
 | main17.py | gps_driver4.py | lora_driver3.py | Live channel level |
+| main18.py | gps_driver4.py | lora_driver3.py | Repeated archive snapshot |
 
 The [changelog](../CHANGELOG.md) links earlier commits. Use the entire firmware directory from one commit to keep its driver interfaces together.
 

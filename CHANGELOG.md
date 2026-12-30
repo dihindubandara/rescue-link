@@ -1,8 +1,12 @@
 # Development history
 
-## Stage 06 · Device settings and diagnostics
+## v0.6.0 · Stage 06 · Device settings and diagnostics
 
-### main17.py · Live channel level
+### main18.py · Repeated archive snapshot
+
+Preserve the separately named main18.py milestone. Its bytes match main17.py exactly, and the selected drivers are unchanged.
+
+### [main17.py](https://github.com/dihindubandara/rescue-link/tree/2ca6cc6103e2b6cf7b555521187245c8aa2024cb) · Live channel level
 
 Refresh Device Info about once per second. Read channel RSSI separately and correct the packet SNR register in the historical LoRa driver.
 
