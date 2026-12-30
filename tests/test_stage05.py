@@ -404,6 +404,23 @@ class Stage05(unittest.TestCase):
     def test_custom_punctuation(self):
         self.assertTrue(set("+-/:?!").issubset(self.app.CHARSET))
 
+    def test_custom_backspace_feedback(self):
+        a = self.app
+        with patch.object(a, "wait_menu_event", side_effect=["select", "back", "back"]), \
+                patch.object(a, "beep_delete") as deleted:
+            a.menu_custom_compose()
+            deleted.assert_called_once()
+
+    def test_local_sos_dismissal(self):
+        a = self.app
+        self.uart.any.return_value = 0
+        with patch.object(a, "poll_events", return_value=["transmit"]), \
+                patch.object(a, "render_text_screen") as screen, \
+                patch.object(a, "message_flash") as flash:
+            a.show_incoming_message({"type": "SOS", "from": "NODE2", "text": "MSG:EMERGENCY"})
+            self.assertEqual(screen.call_args.args[1], "SEND=dismiss")
+            flash.assert_called_once_with("SOS Dismissed", delay_ms=3000)
+
 
 if __name__ == "__main__":
     unittest.main()

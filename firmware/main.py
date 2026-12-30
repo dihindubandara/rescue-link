@@ -167,21 +167,10 @@ _gps_uart = UART(1, baudrate=9600, tx=Pin(20), rx=Pin(21))
 gps = GPSReader(_gps_uart)
 
 # ---------------------------------------------------------------- ROTARY ENCODER (KY-040)
-# CLK/DT give rotation (queued via IRQ so fast turns aren't missed).
-# SW is the encoder's own push button = the dedicated SELECT input.
-#
-# Real mechanical encoders (KY-040 in particular) suffer genuine contact
-# bounce - the internal contacts physically vibrate for a couple of
-# milliseconds around each detent, firing several spurious CLK edges per
-# real click and occasionally getting caught reading DT mid-transition,
-# which can misread the direction. Wokwi's simulated encoder has none of
-# this (clean, instant signal), which is why this only showed up on real
-# hardware. Two mitigations below: (1) ignore any CLK edge within
-# MIN_STEP_INTERVAL_MS of the last accepted one - a real detent-to-detent
-# turn is tens of ms apart even spun fast, so anything faster is bounce,
-# not a second step; (2) sample DT twice with a tiny gap and discard the
-# edge entirely if the two reads disagree, rather than trusting a value
-# that might still be settling.
+# CLK/DT give rotation, decoded via full quadrature (Gray-code) tracking
+# on both pins - see the detailed comment above _QUAD_TABLE below for the
+# mechanism. SW is the encoder's own push button = the dedicated SELECT
+# input.
 
 encoder_clk = Pin(11, Pin.IN, Pin.PULL_UP)
 encoder_dt = Pin(12, Pin.IN, Pin.PULL_UP)
@@ -197,14 +186,14 @@ _rotation_queue = []
 #
 # Method: track CLK+DT together as one 2-bit state on EVERY edge of
 # EITHER pin. _QUAD_TABLE maps (previous_state, new_state) -> {-1, 0, +1}.
-# A real KY-040 detent is a full 4-transition Gray-code cycle
-# (00->01->11->10->00 or the reverse); every entry in the table that
-# ISN'T part of a valid single-step sequence is 0, so a bounce-induced
-# "jump" between non-adjacent states contributes nothing rather than
-# being misread as a step or a direction flip. Only once the accumulator
-# reaches a full +-4 (one complete physical detent) is an 'up'/'down'
-# event actually queued, so partial/bounced sequences self-cancel
-# instead of leaking through as noise.
+# The table itself follows the standard 4-transition Gray-code cycle
+# (00->01->11->10->00 or the reverse) - every entry NOT part of a valid
+# single-step sequence is 0, so a bounce-induced "jump" between
+# non-adjacent states contributes nothing rather than being misread as
+# a step or a direction flip. _ENC_FULL_STEP below is how much of that
+# cycle this specific encoder unit needs before a step is queued -
+# empirically 2, not the textbook 4 (see its comment) - so partial/
+# bounced sequences still self-cancel, just against a smaller target.
 _QUAD_TABLE = (
      0, -1,  1,  0,
      1,  0,  0, -1,
@@ -595,11 +584,11 @@ def show_incoming_message(entry):
 
     if msg_type == 'SOS':
         # Incoming Emergency Alert - repeating beep + flashing red LED
-        # UNTIL ACKNOWLEDGED, per the original project spec (no timeout -
+        # UNTIL DISMISSED, per the original project spec (no timeout -
         # missing a real incoming emergency is far worse than requiring
         # a deliberate dismiss). SOS is still checked here too - an
         # incoming alert must never block YOUR OWN outgoing SOS.
-        render_text_screen(["!! INCOMING SOS !!", "from " + from_node], "SEND=acknowledge")
+        render_text_screen(["!! INCOMING SOS !!", "from " + from_node], "SEND=dismiss")
         last_beep = time.ticks_ms() - 1000   # force an immediate first beep
         while True:
             evs = poll_events()
@@ -619,7 +608,7 @@ def show_incoming_message(entry):
             gps.poll()
             if 'sos' in evs:
                 trigger_sos()
-                render_text_screen(["!! INCOMING SOS !!", "from " + from_node], "SEND=acknowledge")
+                render_text_screen(["!! INCOMING SOS !!", "from " + from_node], "SEND=dismiss")
                 last_beep = time.ticks_ms()
             elif 'transmit' in evs:
                 break
@@ -948,12 +937,12 @@ def menu_predefined():
 
 def menu_custom_compose():
     # Char CYCLING (up/down) stays silent, per earlier feedback - but
-    # char ACCEPTANCE (select) now gets a confirm beep, same pitch/logic
-    # as Morse Compose's "symbol decoded" tone. Added per follow-up
-    # feedback: a space character has no visible glyph on the OLED, so
-    # without audio the user has no way to confirm it was actually
-    # entered rather than the select press being missed. The actual
-    # SEND plays the same transmit/ack tones as every other message type.
+    # both char ACCEPT (select) and char DELETE (back) now get a beep,
+    # matching Morse Compose's convention. Added per follow-up feedback:
+    # a space character has no visible glyph on the OLED, so without
+    # audio the user has no way to confirm select/back actually
+    # registered rather than the press being missed. The actual SEND
+    # plays the same transmit/ack tones as every other message type.
     resumed = _prompt_resume('custom', _drafts.get('custom', ""))
     buffer = resumed if resumed is not None else ""
     char_idx = 0
@@ -989,6 +978,7 @@ def menu_custom_compose():
             elif ev == 'back':
                 if buffer:
                     buffer = buffer[:-1]
+                    beep_delete()   # same "something was removed" cue as Morse Compose
                 else:
                     _drafts.pop('custom', None)
                     return

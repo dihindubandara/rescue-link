@@ -15,6 +15,7 @@ sha256sum -c docs/stage-05.sha256
 | --- | ---: | --- |
 | main9.py | 38 | Encoder and SOS wake-up |
 | main10.py | 43 | Blind Morse shortcuts |
+| main11.py | 45 | Dismissal and deletion cues |
 
 Each count belongs to the test suite in that revision. The suites share tests, so the counts are not cumulative. Run the suite from the desired commit.
 
@@ -23,6 +24,8 @@ Each count belongs to the test suite in that revision. The suites share tests, s
 The tests feed encoder states and button releases into the application. They exercise both directions, reversed wiring configuration, contact reversal, invalid jumps, SOS wake-up and the 1,499 versus 1,500 ms MORSE boundary. A scripted dot and dash decode to A before SEND.
 
 The long-press checks cover idle entry, shared event handling, SOS priority, nested entry prevention and cleanup after a timeout.
+
+The suite verifies the delete cue and checks the incoming SOS footer separately from the local dismissal notice.
 
 ## Messaging and GPS regression checks
 

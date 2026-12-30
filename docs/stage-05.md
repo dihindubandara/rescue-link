@@ -4,7 +4,7 @@
 
 ## Reproduce the snapshot
 
-This revision preserves `main10.py` as `main.py`. The driver pairing follows Stage 04 and is inferred from the imports and APIs. The archive does not record which binaries ran on each board. `lora_driver1.py` is the first archived radio driver with modem settings, continuous reception and packet polling. `gps_driver1.py` provides the cached fix and named slots used here. Both are stored under the module names the application imports.
+This revision preserves `main11.py` as `main.py`. The driver pairing follows Stage 04 and is inferred from the imports and APIs. The archive does not record which binaries ran on each board. `lora_driver1.py` is the first archived radio driver with modem settings, continuous reception and packet polling. `gps_driver1.py` provides the cached fix and named slots used here. Both are stored under the module names the application imports.
 
 1. Start with the [desktop tests](verification.md) for a reproducible exchange without radio hardware.
 2. For a bench setup, use two MicroPython Picos with compatible SX1278 modules, antennas and the peripherals below. Back up each filesystem. Copy the five supporting modules from [firmware](../firmware/) to each board root.
@@ -34,6 +34,8 @@ Some screens read buttons directly. In particular, the incoming message popup, i
 The three-minute menu inactivity limit also applies here. Blind Morse does not save an unfinished draft. This mode provides audio cues after startup. Usability with a physical device remains to be evaluated.
 
 Custom text now includes `+ - / : ? !`. The inbox title shows the stored count and capacity. Closing a received SOS shows “SOS Dismissed”.
+
+The incoming SOS footer reads `SEND=dismiss`. Dismissing the popup does not transmit another ACK. In Custom Text, BACK sounds the delete cue only when a character is removed.
 
 ## Radio and packet format
 

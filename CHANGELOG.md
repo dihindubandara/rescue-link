@@ -2,7 +2,11 @@
 
 ## Stage 05 · Controls and accessibility
 
-### main10.py · Blind Morse shortcuts
+### main11.py · Dismissal and deletion cues
+
+Label the incoming SOS action SEND=dismiss. Play a deletion cue when BACK removes a custom-text character.
+
+### [main10.py](https://github.com/dihindubandara/rescue-link/tree/99afbab56e62d1e1c035ff490eb6780725572cf9) · Blind Morse shortcuts
 
 Handle a long MORSE press in shared event waits and during idle. Guard against nested sessions, expand custom punctuation and show inbox capacity.
 
