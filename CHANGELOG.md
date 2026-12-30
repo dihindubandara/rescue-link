@@ -2,7 +2,11 @@
 
 ## Stage 04 · Two-way LoRa messaging
 
-### main5.py · Two-way radio and inbox
+### main6.py · Separate message identifiers
+
+Use MID for transmission numbers and ID for preset codes. Extend the ACK window to six seconds, track unread entries and report missing replies on the send screens.
+
+### [main5.py](https://github.com/dihindubandara/rescue-link/tree/ead8977c201ac951e8dda51352941dd248414d51) · Two-way radio and inbox
 
 Configure the SX1278, listen for incoming packets, acknowledge numeric IDs and retain the last ten messages. The first implementation uses a three-second reply window and reuses ID in presets.
 

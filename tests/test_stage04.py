@@ -235,14 +235,14 @@ class Stage04(unittest.TestCase):
     def test_preset_identifier(self):
         peer = self.link()
         ok = self.app.send_over_radio("TYPE:PRE|ID:MSG02|MSG:Need Water")
-        self.assertEqual(ok, False)
-        peer.lora.send.assert_called_once_with("ACK:MSG02|FROM:NODE2")
+        self.assertEqual(ok, True)
+        peer.lora.send.assert_called_once_with("ACK:1|FROM:NODE2")
 
     def test_lost_reply(self):
         peer = self.link(drop_reply=True)
         self.assertFalse(self.app.send_over_radio("TYPE:TXT|MSG:OK"))
         self.assertEqual(len(peer._message_history), 1)
-        self.assertEqual(self.app.lora.poll_receive.call_count, 300)
+        self.assertEqual(self.app.lora.poll_receive.call_count, 600)
 
     def test_unmatched_ack_and_wrap(self):
         a = self.app
@@ -264,7 +264,7 @@ class Stage04(unittest.TestCase):
         with patch.object(self.app, "message_flash") as flash, \
                 patch.object(self.app, "beep_error") as error:
             self.app.trigger_sos()
-            flash.assert_called_once_with("SOS SENT", 1000)
+            flash.assert_called_once_with("SOS TX - no ACK", 1000)
             self.assertEqual(error.call_count, 0)
 
     def test_morse(self):
@@ -293,6 +293,15 @@ class Stage04(unittest.TestCase):
         app._fail_buzzer.freq.assert_called_with(300)
         app._fail_buzzer.deinit.assert_called_once_with()
 
+
+    def test_opening_inbox_marks_read(self):
+        a = self.app
+        a.handle_incoming_packet(b"FROM:NODE2|TYPE:TXT|MSG:OK")
+        self.assertFalse(a._message_history[0]["read"])
+        with patch.object(a, "wait_menu_event", side_effect=["select", "back"]), \
+                patch.object(a, "poll_events", return_value=["back"]):
+            a.menu_inbox()
+        self.assertTrue(a._message_history[0]["read"])
 
 if __name__ == "__main__":
     unittest.main()

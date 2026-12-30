@@ -12,25 +12,25 @@ Stage 04 replaces the simulated delivery result with a reply from a second node.
 
 ## Follow a message
 
-Suppose NODE1 sends the text `OK` to NODE2. The radio first reports local transmission completion. NODE1 then listens for up to 3 seconds for a matching acknowledgement (ACK).
+Suppose NODE1 sends the text `OK` to NODE2. The radio first reports local transmission completion. NODE1 then listens for up to 6 seconds for a matching acknowledgement (ACK).
 
 ```mermaid
 sequenceDiagram
     participant A as NODE1
     participant B as NODE2
-    A->>B: FROM:NODE1|ID:1|TYPE:TXT|MSG:OK
+    A->>B: FROM:NODE1|MID:1|TYPE:TXT|MSG:OK
     B-->>A: ACK:1|FROM:NODE2
     B->>B: Queue popup and update inbox
     A->>A: Match reply to transmission 1
 ```
 
-The first preset implementation uses the same ID field twice. Use custom text to demonstrate the numeric ACK path.
+The sender uses MID for the transmission number and reserves ID for the preset code. Both nodes should run the same revision.
 
 ## What the operator sees
 
 - **Ordinary message** — SEND dismisses the popup. It also closes after about 15 seconds.
 - **SOS** — The alert repeats until the user presses SEND. This action dismisses the local alert. The automatic radio reply has already been attempted.
-- **Inbox** — The inbox lists recently received messages. Restarting clears message history. Saved GPS locations use separate persistent storage.
+- **Inbox** — Opening a message in the inbox clears its unread marker. Dismissing its popup alone leaves the marker in place. Restarting clears message history. Saved GPS locations use separate persistent storage.
 
 ## Run the prototype
 

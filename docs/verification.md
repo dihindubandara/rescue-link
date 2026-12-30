@@ -14,6 +14,7 @@ sha256sum -c docs/stage-04.sha256
 | Historical source | Tests passed | Revision focus |
 | --- | ---: | --- |
 | main5.py | 29 | Two-way radio and inbox |
+| main6.py | 30 | Separate message identifiers |
 
 Each count belongs to the test suite in that revision. The suites share tests, so the counts are not cumulative. Run the suite from the desired commit.
 

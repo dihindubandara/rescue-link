@@ -4,7 +4,7 @@
 
 ## Reproduce the snapshot
 
-This revision preserves `main5.py` as `main.py`. The historical driver pairing is inferred from the imports and APIs. `lora_driver1.py` is the first archived radio driver with modem settings, continuous reception and packet polling. `gps_driver1.py` provides the cached fix and named slots used here. Both are stored under the module names the application imports.
+This revision preserves `main6.py` as `main.py`. The historical driver pairing is inferred from the imports and APIs. `lora_driver1.py` is the first archived radio driver with modem settings, continuous reception and packet polling. `gps_driver1.py` provides the cached fix and named slots used here. Both are stored under the module names the application imports.
 
 1. Start with the [desktop tests](verification.md) for a reproducible exchange without radio hardware.
 2. For a bench setup, use two MicroPython Picos with compatible SX1278 modules, antennas and the peripherals below. Back up each filesystem. Copy the five supporting modules from [firmware](../firmware/) to each board root.
@@ -20,13 +20,13 @@ At startup the driver checks the version register for 0x12. The application swit
 | Field | Meaning |
 | --- | --- |
 | FROM | Sending node label |
-| ID | Transmission number, wrapping after 9999 |
+| MID | Transmission number, wrapping after 9999 |
 | TYPE | PRE, TXT, MOR, SOS, GPS or LOC |
 | MSG | Preset text, custom text, decoded Morse or emergency message |
 | SLOT, LAT, LON | Saved slot name where applicable and coordinates |
 | ACK | Number echoed by the receiving node |
 
-The sender labels both the numeric transmission and the catalog code with ID. Parsing keeps the last value. A Need Water packet therefore elicits ACK:MSG02, which the sender cannot parse as an integer. Some screens still say Sent after a failure.
+Earlier main5.py packets used ID twice for presets. The last value won, producing a nonnumeric reply such as ACK:MSG02. This revision uses MID for the transmission number. A preset payload can now carry ID:MSG02 independently. Do not mix the two formats.
 
 ## Limits of the acknowledgement
 
@@ -80,8 +80,8 @@ The driver updates RAM first, writes `saved_locations.json.tmp`, then renames it
 ### Example location packets
 
 ```text
-FROM:NODE1|ID:2|TYPE:GPS|LAT:7.50000|LON:80.25000
-FROM:NODE1|ID:3|TYPE:LOC|SLOT:Home2|LAT:7.50000|LON:80.25000
+FROM:NODE1|MID:2|TYPE:GPS|LAT:7.50000|LON:80.25000
+FROM:NODE1|MID:3|TYPE:LOC|SLOT:Home2|LAT:7.50000|LON:80.25000
 ```
 
 The payloads are plain text. Keep real coordinates, saved location files and private serial logs out of shared demonstrations.

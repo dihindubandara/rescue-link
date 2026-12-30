@@ -127,16 +127,43 @@ gps = GPSReader(_gps_uart)
 # ---------------------------------------------------------------- ROTARY ENCODER (KY-040)
 # CLK/DT give rotation (queued via IRQ so fast turns aren't missed).
 # SW is the encoder's own push button = the dedicated SELECT input.
+#
+# Real mechanical encoders (KY-040 in particular) suffer genuine contact
+# bounce - the internal contacts physically vibrate for a couple of
+# milliseconds around each detent, firing several spurious CLK edges per
+# real click and occasionally getting caught reading DT mid-transition,
+# which can misread the direction. Wokwi's simulated encoder has none of
+# this (clean, instant signal), which is why this only showed up on real
+# hardware. Two mitigations below: (1) ignore any CLK edge within
+# MIN_STEP_INTERVAL_MS of the last accepted one - a real detent-to-detent
+# turn is tens of ms apart even spun fast, so anything faster is bounce,
+# not a second step; (2) sample DT twice with a tiny gap and discard the
+# edge entirely if the two reads disagree, rather than trusting a value
+# that might still be settling.
 
 encoder_clk = Pin(11, Pin.IN, Pin.PULL_UP)
 encoder_dt = Pin(12, Pin.IN, Pin.PULL_UP)
 encoder_sw = Pin(13, Pin.IN, Pin.PULL_UP)
 
 _rotation_queue = []
+_last_encoder_step_ms = 0
+MIN_STEP_INTERVAL_MS = 5
 
 
 def _encoder_isr(pin):
-    if encoder_dt.value():
+    global _last_encoder_step_ms
+    now = time.ticks_ms()
+    if time.ticks_diff(now, _last_encoder_step_ms) < MIN_STEP_INTERVAL_MS:
+        return   # too soon since the last accepted step - contact bounce, not a real turn
+
+    dt_a = encoder_dt.value()
+    time.sleep_us(50)   # tiny settle delay
+    dt_b = encoder_dt.value()
+    if dt_a != dt_b:
+        return   # DT was still transitioning mid-read - discard rather than guess wrong
+
+    _last_encoder_step_ms = now
+    if dt_a:
         _rotation_queue.append('up')
     else:
         _rotation_queue.append('down')
@@ -177,8 +204,8 @@ def _prompt_resume(key, preview_text):
     or None (also clearing it) if they say no / there was nothing saved."""
     if key not in _drafts:
         return None
-    render_text_screen(["Resume draft?", preview_text[-16:] if preview_text else "(empty)"], "SEL=yes BACK=no")
     while True:
+        render_text_screen(["Resume draft?", preview_text[-16:] if preview_text else "(empty)"], "SEL=yes BACK=no")
         ev = wait_for_event()
         if ev == 'select':
             return _drafts.pop(key)
@@ -309,7 +336,14 @@ def send_over_radio(payload, silent=False):
         return False
 
     msg_id = next_msg_id()
-    full_payload = "FROM:%s|ID:%d|%s" % (NODE_ID, msg_id, payload)
+    # NOTE: reserved key is "MID" (Message ID), not "ID" - PREDEFINED_MESSAGES
+    # entries embed their own "ID:MSG01"-style catalog field, and using the
+    # same key name for both caused a real, deterministic bug: the parser
+    # kept whichever "ID:" occurred LAST in the string, silently discarding
+    # this protocol-level ID and breaking ACK matching for every predefined
+    # message. MID is reserved specifically so no payload field can ever
+    # collide with it again.
+    full_payload = "FROM:%s|MID:%d|%s" % (NODE_ID, msg_id, payload)
     print("[TX] " + full_payload)
 
     if not silent:
@@ -330,7 +364,7 @@ def send_over_radio(payload, silent=False):
         led_blink_for(led_red, duration_ms=1500, interval_ms=300)
         return False
 
-    acked = wait_for_ack(msg_id, timeout_ms=3000)
+    acked = wait_for_ack(msg_id, timeout_ms=6000)
     if acked:
         if not silent:
             beep_ack_success()
@@ -342,10 +376,17 @@ def send_over_radio(payload, silent=False):
     return acked
 
 
-def wait_for_ack(msg_id, timeout_ms=3000):
+def wait_for_ack(msg_id, timeout_ms=6000):
     """Blocks (briefly, bounded) waiting for a real ACK referencing
-    msg_id. Still checks for SOS every tick - even a few seconds of
-    blind spot isn't acceptable for this device's most critical button."""
+    msg_id. 6 seconds, not 3 - the receiving node can genuinely be
+    mid-way through one of several blocking feedback calls elsewhere in
+    this firmware (led_blink_for's 1.5s LED animation is the worst
+    offender) when a message arrives, delaying when it actually gets
+    around to draining/ACKing it. This budget absorbs that realistic
+    worst case plus normal airtime, rather than reporting a false
+    failure for a message that was genuinely received just slightly late.
+    Still checks for SOS every tick - even a few seconds of blind spot
+    isn't acceptable for this device's most critical button."""
     start = time.ticks_ms()
     while time.ticks_diff(time.ticks_ms(), start) < timeout_ms:
         if 'sos' in poll_events():
@@ -381,21 +422,25 @@ def _parse_fields(text):
 def handle_incoming_packet(raw):
     try:
         text = raw.decode()
-    except Exception:
+    except Exception as e:
+        print("[RX] undecodable packet, %d bytes:" % len(raw), raw, "err:", e)
         return   # garbled/corrupt - already CRC-checked by the driver, but be defensive
 
+    print("[RX] " + text)
+
     if text.startswith("ACK:"):
-        fields = _parse_fields(text)
         ack_id_str = text[4:].split('|', 1)[0]
         try:
-            _ack_seen.add(int(ack_id_str))
+            ack_id = int(ack_id_str)
+            _ack_seen.add(ack_id)
+            print("[RX] matched ACK for id=%d" % ack_id)
         except ValueError:
-            pass
+            print("[RX] ACK packet had unparseable id: %r" % ack_id_str)
         return
 
     fields = _parse_fields(text)
     from_node = fields.get('FROM', '?')
-    msg_id = fields.get('ID')
+    msg_id = fields.get('MID')
     msg_type = fields.get('TYPE', '?')
 
     # Reply with a real ACK immediately, referencing the sender's own ID -
@@ -408,7 +453,7 @@ def handle_incoming_packet(raw):
             print("[LoRa] ack send failed:", e)
         lora.recv()   # back to listening
 
-    entry = {'from': from_node, 'type': msg_type, 'text': text, 'ts': time.ticks_ms()}
+    entry = {'from': from_node, 'type': msg_type, 'text': text, 'ts': time.ticks_ms(), 'read': False}
     _pending_incoming.append(entry)
     _message_history.append(entry)
     if len(_message_history) > MAX_HISTORY:
@@ -444,18 +489,27 @@ def show_incoming_message(entry):
         # a deliberate dismiss). SOS is still checked here too - an
         # incoming alert must never block YOUR OWN outgoing SOS.
         render_text_screen(["!! INCOMING SOS !!", "from " + from_node], "SEND=acknowledge")
+        last_beep = time.ticks_ms() - 1000   # force an immediate first beep
         while True:
-            led_red.value(1)
-            beep(morse.ERROR_FREQ, 200)
-            led_red.value(0)
             evs = poll_events()
             if 'sos' in evs:
                 trigger_sos()
                 render_text_screen(["!! INCOMING SOS !!", "from " + from_node], "SEND=acknowledge")
+                last_beep = time.ticks_ms()
             elif 'transmit' in evs:
                 break
-            time.sleep_ms(400)
-        message_flash("Acknowledged")
+            elif time.ticks_diff(time.ticks_ms(), last_beep) >= 600:
+                # Beep/flash on its own ~600ms rhythm, but poll_events() is
+                # still checked every ~20ms below regardless - previously
+                # the beep+long-sleep pattern only checked for a button
+                # once every ~600ms, so a quick tap could land entirely in
+                # that gap and be missed, needing several presses to catch.
+                led_red.value(1)
+                beep(morse.ERROR_FREQ, 200)
+                led_red.value(0)
+                last_beep = time.ticks_ms()
+            time.sleep_ms(20)
+        message_flash("Acknowledged", delay_ms=3000)
         return
 
     # Regular incoming message - auto-dismisses after a while if nobody's
@@ -483,7 +537,9 @@ def show_incoming_message(entry):
 def menu_inbox():
     """Review past received messages - lets you see something after its
     15-second auto-display window (or a manual dismiss) has passed.
-    Newest message shown at the top."""
+    Newest message shown at the top. Unread items (never individually
+    opened here, regardless of whether the arrival popup was seen) are
+    marked with a leading '*'."""
     if not _message_history:
         message_flash("Inbox empty")
         return
@@ -495,8 +551,9 @@ def menu_inbox():
         for h in ordered:
             age_s = time.ticks_diff(now, h['ts']) // 1000
             age_str = ("%ds ago" % age_s) if age_s < 60 else ("%dm ago" % (age_s // 60))
-            tag = "SOS " if h['type'] == 'SOS' else ""
-            items.append("%s%s %s" % (tag, h['from'], age_str))
+            unread_mark = "*" if not h.get('read') else " "
+            sos_mark = "!" if h['type'] == 'SOS' else " "
+            items.append("%s%s%s %s" % (unread_mark, sos_mark, h['from'], age_str))
         render_menu("Inbox (%d)" % len(ordered), items, idx, "SEL=view BACK=exit")
         ev = wait_menu_event()
         if ev == 'up':
@@ -509,14 +566,15 @@ def menu_inbox():
             trigger_sos()
         elif ev == 'select':
             entry = ordered[idx]
+            entry['read'] = True   # mutates the same dict stored in _message_history
             summary = _summarize_incoming(entry['type'], entry['text'])
-            render_text_screen(["From " + entry['from']] + summary, "any key=back")
+            render_text_screen(["From " + entry['from']] + summary, "BACK=return")
             while True:
                 evs = poll_events()
                 if 'sos' in evs:
                     trigger_sos()
-                    render_text_screen(["From " + entry['from']] + summary, "any key=back")
-                elif evs:
+                    render_text_screen(["From " + entry['from']] + summary, "BACK=return")
+                elif 'back' in evs:
                     break
                 time.sleep_ms(20)
 
@@ -579,7 +637,8 @@ def wait_for_event(timeout_ms=None):
             return 'sos'
         if _pending_incoming:
             show_incoming_message(_pending_incoming.pop(0))
-            continue
+            return 'redraw'   # let the caller's own loop redraw its screen fresh,
+                               # rather than looping here with a stale OLED frame
         if evs:
             return evs[0]
         now = time.ticks_ms()
@@ -605,14 +664,22 @@ def render_menu(title, items, idx, footer=""):
     oled.fill(0)
     oled.text(title, 0, 0)
     oled.hline(0, 10, 128, 1)
-    start_index = max(0, idx - 2)
-    visible = items[start_index: idx + 3]
+
+    WINDOW = 4   # 4 item rows (y=16..46) + reserved footer row (y=56)
+    if len(items) <= WINDOW:
+        start_index = 0
+    else:
+        start_index = idx - 1
+        start_index = max(0, min(start_index, len(items) - WINDOW))
+    visible = items[start_index: start_index + WINDOW]
+
     y = 16
     for i, item in enumerate(visible):
         real_i = start_index + i
         prefix = ">" if real_i == idx else " "
         oled.text(prefix + item, 0, y)
         y += 10
+
     if footer:
         oled.text(footer, 0, 56)
     oled.show()
@@ -666,8 +733,8 @@ def trigger_sos():
     # SOS already has its own unmistakable buzzer pattern above, so the
     # generic transmit/ack beep is skipped here (silent=True) - the LED
     # ack feedback (success/fail) still plays.
-    send_over_radio(payload, silent=True)
-    message_flash("SOS SENT", 1000)
+    acked = send_over_radio(payload, silent=True)
+    message_flash("SOS SENT" if acked else "SOS TX - no ACK", 1000)
 
 
 # ---------------------------------------------------------------- MESSAGE MENU
@@ -689,8 +756,8 @@ def menu_predefined():
         elif ev in ('select', 'transmit'):
             msg_id, text = PREDEFINED_MESSAGES[idx]
             payload = "TYPE:PRE|ID:%s|MSG:%s" % (msg_id, text)
-            send_over_radio(payload)
-            message_flash("Sent: " + text)
+            acked = send_over_radio(payload)
+            message_flash(("Sent: " if acked else "No ACK: ") + text)
             return
 
 
@@ -725,8 +792,8 @@ def menu_custom_compose():
                     # Typing stays silent (per earlier feedback), but the
                     # actual send now gets the same transmit/ack feedback
                     # as every other message type - not silenced anymore.
-                    send_over_radio(payload)
-                    message_flash("Sent: " + buffer[:16])
+                    acked = send_over_radio(payload)
+                    message_flash(("Sent: " if acked else "No ACK: ") + buffer[:14])
                 _drafts.pop('custom', None)
                 return
             elif ev == 'back':
@@ -778,8 +845,8 @@ def menu_morse_compose():
             elif ev == 'transmit':
                 if message.strip():
                     payload = "TYPE:MOR|MSG:%s" % message
-                    send_over_radio(payload)
-                    message_flash("Sent: " + message[:16])
+                    acked = send_over_radio(payload)
+                    message_flash(("Sent: " if acked else "No ACK: ") + message[:14])
                 _drafts.pop('morse', None)
                 return
             elif ev == 'back':
@@ -946,8 +1013,8 @@ def menu_send_saved_location():
                 continue
             lat, lon = gps.get_location(slot)
             payload = "TYPE:LOC|SLOT:%s|LAT:%.5f|LON:%.5f" % (slot, lat, lon)
-            send_over_radio(payload)
-            message_flash("Sent " + slot)
+            acked = send_over_radio(payload)
+            message_flash(("Sent " if acked else "No ACK: ") + slot)
 
 
 def menu_save_location():
@@ -998,8 +1065,11 @@ def menu_location():
                     continue   # cancelled with BACK
                 lat, lon = fix
                 payload = "TYPE:GPS|LAT:%.5f|LON:%.5f" % (lat, lon)
-                send_over_radio(payload)
-                message_flash(["Sent GPS loc:", "%.5f,%.5f" % (lat, lon)])
+                acked = send_over_radio(payload)
+                if acked:
+                    message_flash(["Sent GPS loc:", "%.5f,%.5f" % (lat, lon)])
+                else:
+                    message_flash(["No ACK - GPS loc:", "%.5f,%.5f" % (lat, lon)])
             elif idx == 1:
                 menu_send_saved_location()
             elif idx == 2:
@@ -1041,8 +1111,9 @@ def enter_sleep_mode():
 
 def main_menu():
     idx = 0
-    items = ["Send Message", "Location", "Inbox"]
     while True:
+        unread = sum(1 for h in _message_history if not h.get('read'))
+        items = ["Send Message", "Location", "Inbox [%d]" % unread]
         render_menu("%s EMERGENCY" % NODE_ID, items, idx, "SEL=open  SOS=alert")
         ev = wait_for_event(timeout_ms=INACTIVITY_SLEEP_MS)
         if ev is None:
