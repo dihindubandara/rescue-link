@@ -1,4 +1,4 @@
-"""Desktop checks for the archived Stage 05 build. No Pico required."""
+"""Desktop checks for the archived Stage 06 build. No Pico required."""
 import importlib.util
 import io
 import sys
@@ -48,7 +48,7 @@ def boot(display_failures=0):
         return load("main")
 
 
-class Stage05(unittest.TestCase):
+class Stage06(unittest.TestCase):
     def setUp(self):
         self.output = io.StringIO()
         self.enterContext(redirect_stdout(self.output))
@@ -56,6 +56,7 @@ class Stage05(unittest.TestCase):
         self.app = boot()
         self.spi = self.app._lora_spi
         self.uart = self.app._gps_uart
+        self.uart.any.return_value = 0
 
     def test_radio_presence(self):
         with patch.object(self.app.lora, "_read", return_value=0x12):
@@ -136,7 +137,7 @@ class Stage05(unittest.TestCase):
             send.assert_called_once_with("TYPE:LOC|SLOT:Home2|LAT:-7.50000|LON:80.25000")
 
     def test_live_payload_and_display(self):
-        with patch.object(self.app, "wait_menu_event", side_effect=["select", "back"]), \
+        with patch.object(self.app, "wait_for_event", side_effect=["select", "back"]), \
                 patch.object(self.app, "acquire_gps_fix_interactive", return_value=(7.5, 80.25)), \
                 patch.object(self.app, "send_over_radio") as send:
             self.app.menu_location()
@@ -162,17 +163,17 @@ class Stage05(unittest.TestCase):
         self.app.oled.text.assert_any_call(coords, 0, 34)
         self.assertEqual(self.app.oled.text.call_count, 2)
 
-    def test_cached_fix_survives_void_sentence(self):
+    def test_void_sentence_invalidates_fix(self):
         self.uart.any.return_value = 1
         self.uart.read.side_effect = [b"$GPRMC,000000,A,0730.000,N,08015.000,E\n",
                                       b"$GPRMC,000001,V,,,,\n"]
         first = self.app.gps.get_live_fix()
         self.assertEqual(first, (7.5, 80.25))
         self.app.gps.poll()
-        self.assertEqual(self.app.gps.get_cached_fix(), first)
+        self.assertEqual(self.app.gps.get_cached_fix(), (None, None))
         self.uart.any.return_value = 0
         self.app.gps.poll()
-        self.assertEqual(self.app.gps.get_cached_fix(), first)
+        self.assertEqual(self.app.gps.get_cached_fix(), (None, None))
 
     def test_receive_flags(self):
         radio = self.app.lora
@@ -242,7 +243,7 @@ class Stage05(unittest.TestCase):
         peer = self.link(drop_reply=True)
         self.assertFalse(self.app.send_over_radio("TYPE:TXT|MSG:OK"))
         self.assertEqual(len(peer._message_history), 1)
-        self.assertEqual(self.app.lora.poll_receive.call_count, 600)
+        self.assertGreaterEqual(self.app.time.now, 6000)
 
     def test_unmatched_ack_and_wrap(self):
         a = self.app
@@ -298,14 +299,13 @@ class Stage05(unittest.TestCase):
         a = self.app
         a.handle_incoming_packet(b"FROM:NODE2|TYPE:TXT|MSG:OK")
         self.assertFalse(a._message_history[0]["read"])
-        with patch.object(a, "wait_menu_event", side_effect=["select", "back"]), \
-                patch.object(a, "poll_events", return_value=["back"]):
+        with patch.object(a, "wait_menu_event", side_effect=["select", "back", "back"]):
             a.menu_inbox()
         self.assertTrue(a._message_history[0]["read"])
 
     def test_sos_summary_and_send_notice(self):
         a = self.app
-        self.assertEqual(a._summarize_incoming("SOS", "TYPE:SOS"), ["Emergency"])
+        self.assertEqual(a._summarize_incoming({"type": "SOS", "text": "TYPE:SOS"}), ["Emergency"])
         with patch.object(a, "message_flash") as flash:
             a.flash_send_result(False, ["Sent"])
             flash.assert_called_once_with(["No Ack Received", "Message Not Sent"], 1500)
@@ -440,7 +440,52 @@ class Stage05(unittest.TestCase):
         a = self.app
         with patch.object(a, "wait_for_event", return_value="back"):
             self.assertIsNone(a.acquire_gps_fix_interactive())
-        a.oled.text.assert_any_call("SOS still works", 0, 30)
+        a.oled.text.assert_any_call("SOS still works", 0, 40)
+
+    def test_settings_round_trip(self):
+        a = self.app
+        a._settings.update(brightness=90, encoder_inverted=True)
+        self.assertTrue(a._save_settings())
+        self.assertEqual(a._load_settings(), a._settings)
+        self.assertFalse(Path("device_settings.json.tmp").exists())
+
+    def test_settings_recovery(self):
+        a = self.app
+        Path(a.SETTINGS_FILE).write_text("{")
+        self.assertEqual(a._load_settings(), a.DEFAULT_SETTINGS)
+        Path(a.SETTINGS_FILE).write_text('{"brightness": 40}')
+        self.assertEqual(a._load_settings(), {"brightness": 40, "encoder_inverted": False})
+
+    def test_clear_one_and_all(self):
+        gps = self.app.gps
+        for slot in self.app.SLOT_NAMES:
+            gps.save_location(slot, 1, 2)
+        self.assertTrue(gps.clear_location("Home1"))
+        reader = self.app.GPSReader(self.uart)
+        self.assertFalse(reader.has_location("Home1"))
+        self.assertTrue(reader.has_location("Home2"))
+        self.assertTrue(reader.clear_locations())
+        self.assertEqual(self.app.GPSReader(self.uart).locations, {})
+
+    def test_satellites_without_fix(self):
+        gps = self.app.gps
+        gps._parse_gpgsv(b"$GPGSV,3,1,12,01")
+        self.assertEqual(gps.get_satellite_count(), 12)
+        self.assertFalse(gps.has_fix())
+
+    def test_fix_age_and_date_rollover(self):
+        gps = self.app.gps
+        gps._parse_gprmc(b"$GPRMC,200000,A,0730.000,N,08015.000,E,0,0,311225")
+        self.assertEqual(gps.get_cached_fix_time(), "01/01 01:30 LKT")
+        self.app.time.sleep_ms(9999)
+        self.assertTrue(gps.has_fix())
+        self.app.time.sleep_ms(1)
+        self.assertFalse(gps.has_fix())
+
+    def test_snr_register_and_signed_conversion(self):
+        with patch.object(self.app.lora, "_read", return_value=248) as read:
+            self.assertEqual(self.app.lora.get_snr(), -2)
+            read.assert_called_once_with(0x1B)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,14 @@
 # Development history
 
+## Stage 06 · Device settings and diagnostics
+
+### main13.py · Settings and GPS freshness
+
+Add brightness and encoder preferences, data clearing, packet diagnostics and satellite counts. Reject void or expired fixes and include local fix time when available. Process incoming alerts while waiting for an ACK or reading the inbox.
+
 ## v0.5.0 · Stage 05 · Controls and accessibility
 
-### main12.py · OLED layout and send results
+### [main12.py](https://github.com/dihindubandara/rescue-link/tree/v0.5.0) · OLED layout and send results
 
 Center the outgoing SOS heading, add space to the GPS search screen and route SOS results through the shared send-status display.
 

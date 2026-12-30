@@ -233,7 +233,18 @@ class SimpleLoRa:
         return rssi - 157 if self._frequency >= 779.0 else rssi - 164
 
     def get_snr(self):
-        return self._read(REG_PKT_SNR_VALUE) * 0.25
+        """RegPktSnrValue is a two's-complement SIGNED byte per the
+        SX1276/78 datasheet (actual SNR = raw/4) - unlike RSSI's
+        register, which genuinely is unsigned. A plain 0-255 read with
+        no sign conversion silently produced impossible values (e.g.
+        raw byte 240 -> the correct -4.0 dB reported as +60.0 dB) for
+        any negative SNR, which is the common case near the noise
+        floor - exactly the readings a range/reliability test cares
+        about most. Fixed here."""
+        raw = self._read(REG_PKT_SNR_VALUE)
+        if raw > 127:
+            raw -= 256
+        return raw * 0.25
 
     # ---- config ----
 

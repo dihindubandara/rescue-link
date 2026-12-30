@@ -72,6 +72,8 @@
 #     ACK is decoupled from it.
 
 import time
+import json
+import os
 from machine import Pin, I2C, PWM, SPI, UART
 from ssd1306 import SSD1306_I2C
 import morse
@@ -80,6 +82,80 @@ from lora_driver import SimpleLoRa, LoRaError
 from gps_driver import GPSReader, SLOT_NAMES
 
 NODE_ID = "NODE1"   # change to "NODE2" etc. on the other node(s)
+FIRMWARE_VERSION = "1.0"
+LORA_FREQUENCY_MHZ = 433.0   # single source of truth - also used when
+                              # constructing `lora` below, and shown on
+                              # the Settings > Device Info screen, so the
+                              # two can't silently drift out of sync.
+
+# ---------------------------------------------------------------- SETTINGS PERSISTENCE
+# Deliberately placed here, before the HARDWARE section below, rather than
+# down with the rest of the Settings menu code (where it would otherwise
+# belong) - brightness needs to be APPLIED at boot, immediately after the
+# OLED itself initializes, not just be available once the user later opens
+# the Settings menu. That means this has to be defined before that call
+# site is reached. _apply_brightness() referencing the `oled` global is
+# safe even though `oled` doesn't exist yet at this point in the file -
+# Python only needs the global to exist by the time the function is
+# actually CALLED, not by the time it's merely defined.
+
+SETTINGS_FILE = "device_settings.json"
+DEFAULT_SETTINGS = {"brightness": 255, "encoder_inverted": False}
+
+# 5 discrete steps rather than raw 0-255 - the floor is kept well above 0
+# on purpose. A level dim enough to make the Settings menu ITSELF
+# unreadable would strand the user with no way to even see which button
+# raises it back up.
+BRIGHTNESS_LEVELS = (40, 90, 140, 190, 255)
+
+
+def _load_settings():
+    """Read persisted settings from flash. Any problem (file doesn't
+    exist yet, or got corrupted by a power loss mid-write) falls back to
+    defaults rather than crashing - same defensive pattern already used
+    for saved GPS locations in gps_driver.py. Missing keys in an older
+    saved file are backfilled from DEFAULT_SETTINGS rather than failing,
+    so adding a new setting later doesn't break existing saved files."""
+    try:
+        with open(SETTINGS_FILE, 'r') as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            merged = dict(DEFAULT_SETTINGS)
+            merged.update(data)
+            return merged
+    except (OSError, ValueError):
+        pass
+    return dict(DEFAULT_SETTINGS)
+
+
+def _save_settings():
+    """Write-through to flash using the same temp-file-then-rename
+    pattern as gps_driver.py's _save_locations() - a power loss mid-write
+    can never leave a half-written, corrupted settings file behind."""
+    tmp_file = SETTINGS_FILE + ".tmp"
+    try:
+        with open(tmp_file, 'w') as f:
+            json.dump(_settings, f)
+        os.rename(tmp_file, SETTINGS_FILE)
+        return True
+    except OSError as e:
+        print("[Settings] failed to persist:", e)
+        return False
+
+
+def _apply_brightness(value):
+    """Sets OLED contrast via .contrast(0-255) - confirmed present in
+    this project's actual ssd1306.py (writes SET_CONTRAST + the given
+    byte over I2C). Still wrapped defensively: a bad value or an I2C
+    hiccup here shouldn't be able to take down boot or the settings
+    menu itself."""
+    try:
+        oled.contrast(value)
+    except Exception as e:
+        print("[Settings] oled.contrast() failed:", e)
+
+
+_settings = _load_settings()
 
 # ---------------------------------------------------------------- HARDWARE
 
@@ -123,6 +199,8 @@ if oled is None:
             pass
     _fail_buzzer.deinit()
 
+_apply_brightness(_settings['brightness'])   # restore persisted brightness immediately at boot
+
 BUTTONS = {
     'up':    Pin(2, Pin.IN, Pin.PULL_UP),
     'down':  Pin(3, Pin.IN, Pin.PULL_UP),
@@ -151,7 +229,7 @@ _lora_cs = Pin(17, Pin.OUT, value=1)
 _lora_reset = Pin(22, Pin.OUT, value=1)
 _lora_dio0 = Pin(26, Pin.IN)
 lora = SimpleLoRa(_lora_spi, _lora_cs, _lora_reset, _lora_dio0,
-                   frequency=433.0, tx_power=17, sync_word=0x12)
+                   frequency=LORA_FREQUENCY_MHZ, tx_power=17, sync_word=0x12)
 # NOTE: frequency, sync_word, spreading_factor, bandwidth, coding_rate all
 # default identically in lora_driver.py, and Node 2 runs an unmodified
 # copy of this file (only NODE_ID differs) - so both nodes match
@@ -206,8 +284,13 @@ _ENC_FULL_STEP = 2  # was 4 - this encoder unit completes a detent in
                     # behaviour with the old value of 4).
 
 # If turning the knob clockwise moves the wrong direction on your wiring,
-# flip this one flag rather than touching the decode logic itself.
-ENCODER_DIRECTION_INVERTED = False
+# this can be flipped in code, OR toggled at runtime from Settings >
+# Encoder Direction - initialized here from the persisted setting so a
+# reboot doesn't silently revert a user's chosen direction back to
+# whatever's hardcoded. _encoder_isr() below reads this global fresh on
+# every interrupt, so toggling it from the Settings menu takes effect
+# immediately, no reboot needed.
+ENCODER_DIRECTION_INVERTED = _settings['encoder_inverted']
 
 
 def _read_encoder_state():
@@ -374,6 +457,10 @@ _ack_seen = set()          # IDs of our own messages that a real ACK has arrived
 _pending_incoming = []     # messages received but not yet shown to the user
 _message_history = []      # persistent log of received messages, most recent last
 MAX_HISTORY = 10
+_last_rssi = None   # signal quality of the most recently received packet
+_last_snr = None    # (ANY type, including ACKs) - see handle_incoming_packet().
+                     # Used by Settings > Device Info. Per-message RSSI is
+                     # tracked separately in each history entry's own dict.
 
 
 def next_msg_id():
@@ -479,29 +566,44 @@ def wait_for_ack(msg_id, timeout_ms=6000):
     around to draining/ACKing it. This budget absorbs that realistic
     worst case plus normal airtime, rather than reporting a false
     failure for a message that was genuinely received just slightly late.
-    Still checks for SOS every tick - even a few seconds of blind spot
-    isn't acceptable for this device's most critical button."""
+
+    FIX (field testing): previously polled with a hand-rolled
+    poll_events()+drain_lora_rx() pair, same gap as the other spots
+    fixed alongside this one - a message arriving while waiting for
+    YOUR OWN send's ack got correctly auto-ACKed, but was silently
+    queued rather than shown. Routed through wait_for_event() instead
+    (short tick, not the 3-minute GoHome variant - a bounded ack wait
+    has nothing to do with menu inactivity) so it inherits the same
+    drain/SOS/pending-incoming handling as every other screen, for free.
+    If an incoming message interrupts here, dealing with it can eat into
+    this budget - acceptable; the alternative is not showing it at all
+    until this call returns."""
     start = time.ticks_ms()
     while time.ticks_diff(time.ticks_ms(), start) < timeout_ms:
-        if 'sos' in poll_events():
+        ev = wait_for_event(timeout_ms=100)
+        if ev == 'sos':
             trigger_sos()
-        drain_lora_rx()
         if msg_id in _ack_seen:
             _ack_seen.discard(msg_id)
             return True
-        time.sleep_ms(10)
     return False
 
 
 def drain_lora_rx():
     """Call every loop tick (already wired into wait_for_event(), same
     pattern as gps.poll()). Cheap when idle - poll_receive() itself does
-    no SPI traffic unless DIO0 is actually high."""
+    no SPI traffic unless DIO0 is actually high. RSSI/SNR are captured
+    HERE, immediately after poll_receive() returns a payload - they're
+    read-only diagnostic registers reflecting the just-completed RX, so
+    reading them before handle_incoming_packet() does anything else
+    (including sending an auto-ACK) is the safest point to grab them."""
     if not _lora_ready:
         return
     raw = lora.poll_receive()
     if raw is not None:
-        handle_incoming_packet(raw)
+        rssi = lora.get_rssi()
+        snr = lora.get_snr()
+        handle_incoming_packet(raw, rssi, snr)
 
 
 def _parse_fields(text):
@@ -513,7 +615,8 @@ def _parse_fields(text):
     return fields
 
 
-def handle_incoming_packet(raw):
+def handle_incoming_packet(raw, rssi=None, snr=None):
+    global _last_rssi, _last_snr
     try:
         text = raw.decode()
     except Exception as e:
@@ -521,6 +624,13 @@ def handle_incoming_packet(raw):
         return   # garbled/corrupt - already CRC-checked by the driver, but be defensive
 
     print("[RX] " + text)
+
+    # Updated for EVERY successfully decoded packet, ACKs included - ACKs
+    # are far more frequent than real messages, so they give a more
+    # current picture of link quality for Device Info's "last signal"
+    # reading than only counting actual messages would.
+    _last_rssi = rssi
+    _last_snr = snr
 
     if text.startswith("ACK:"):
         ack_id_str = text[4:].split('|', 1)[0]
@@ -547,31 +657,56 @@ def handle_incoming_packet(raw):
             print("[LoRa] ack send failed:", e)
         lora.recv()   # back to listening
 
-    entry = {'from': from_node, 'type': msg_type, 'text': text, 'ts': time.ticks_ms(), 'read': False}
+    entry = {
+        'from': from_node, 'type': msg_type, 'text': text,
+        'ts': time.ticks_ms(), 'read': False, 'rssi': rssi, 'snr': snr,
+    }
     _pending_incoming.append(entry)
     _message_history.append(entry)
     if len(_message_history) > MAX_HISTORY:
         _message_history.pop(0)   # drop the oldest once the log is full
 
 
-def _summarize_incoming(msg_type, text):
+def _summarize_incoming(entry):
+    # NOTE: RSSI/SNR were briefly shown per-message here (one line, RSSI
+    # only) but removed per field-test feedback - on a device meant to
+    # stay simple under stress, showing a raw dBm number on every single
+    # received message added technical noise without real benefit to
+    # most users. Both are still available for anyone who wants them,
+    # just centralized in Settings > Device Info instead (see
+    # _last_rssi/_last_snr) rather than repeated on every message.
+    msg_type = entry['type']
+    text = entry['text']
     fields = _parse_fields(text)
     if msg_type == 'PRE':
-        return [fields.get('MSG', '?')[:16]]
+        lines = [fields.get('MSG', '?')[:16]]
     elif msg_type == 'TXT':
-        return [fields.get('MSG', '?')[:16]]
+        lines = [fields.get('MSG', '?')[:16]]
     elif msg_type == 'MOR':
-        return [fields.get('MSG', '?')[:16]]
+        lines = [fields.get('MSG', '?')[:16]]
     elif msg_type == 'SOS':
         # Previously fell through to the raw-text branch below, which
         # leaked internal protocol fields (FROM:/MID:) straight to the
         # user - the sender is already shown on the screen's own title
         # row ("From NODE1"), so repeating it here added nothing.
-        return ["Emergency"]
+        lines = ["Emergency"]
     elif msg_type in ('GPS', 'HOME', 'LOC'):
-        return ["Lat: " + fields.get('LAT', '?'), "Lon: " + fields.get('LON', '?')]
+        lines = ["Lat: " + fields.get('LAT', '?'), "Lon: " + fields.get('LON', '?')]
+        # TIME is only ever sent by "Send Live GPS" - HOME/LOC (saved
+        # locations) never carry it, so only add the row when it's
+        # actually present rather than showing a blank/"?" third line
+        # for every location message regardless of type.
+        if 'TIME' in fields:
+            # No "Time: " label here (unlike Lat:/Lon: above, which
+            # genuinely need one) - the value itself is now up to 15
+            # chars with the date prefix added, leaving zero room for
+            # any label without overflowing the 16-char row limit. The
+            # "dd/mm HH:MM LKT" pattern reads as a timestamp on its own.
+            lines.append(fields['TIME'])
     else:
-        return [text[:16]]
+        lines = [text[:16]]
+
+    return lines
 
 
 def show_incoming_message(entry):
@@ -588,7 +723,7 @@ def show_incoming_message(entry):
         # missing a real incoming emergency is far worse than requiring
         # a deliberate dismiss). SOS is still checked here too - an
         # incoming alert must never block YOUR OWN outgoing SOS.
-        render_text_screen(["!! INCOMING SOS !!", "from " + from_node], "SEND=dismiss")
+        render_text_screen([(">> SOS ALERT <<", "center"), "From " + from_node], "SEND=dismiss")
         last_beep = time.ticks_ms() - 1000   # force an immediate first beep
         while True:
             evs = poll_events()
@@ -608,7 +743,7 @@ def show_incoming_message(entry):
             gps.poll()
             if 'sos' in evs:
                 trigger_sos()
-                render_text_screen(["!! INCOMING SOS !!", "from " + from_node], "SEND=dismiss")
+                render_text_screen([(">> SOS ALERT <<", "center"), "From " + from_node], "SEND=dismiss")
                 last_beep = time.ticks_ms()
             elif 'transmit' in evs:
                 break
@@ -636,7 +771,7 @@ def show_incoming_message(entry):
     # there to see it, so the device doesn't get stuck showing a stale
     # notification indefinitely if left unattended.
     INCOMING_MSG_TIMEOUT_MS = 15_000
-    summary = _summarize_incoming(msg_type, text)
+    summary = _summarize_incoming(entry)
     # Blank row after the sender line, matching the spacing already used
     # in the Inbox detail view for the same content.
     render_text_screen(["Msg from " + from_node, ""] + summary, "SEND=dismiss")
@@ -670,6 +805,13 @@ def menu_inbox():
     idx = 0
     while True:
         ordered = list(reversed(_message_history))   # newest first
+        if not ordered:
+            # Reached if the LAST message was just deleted from the
+            # detail view below - the original empty-check only runs
+            # once, before this loop starts, so without this the next
+            # UP/DOWN press would do `% 0` and crash.
+            message_flash("Inbox empty")
+            return
         now = time.ticks_ms()
         items = []
         for h in ordered:
@@ -682,7 +824,7 @@ def menu_inbox():
         # near the limit - once full, the oldest entry is silently
         # dropped to make room for each new one (see MAX_HISTORY), which
         # is otherwise invisible from inside this screen.
-        render_menu("Inbox (%d/%d)" % (len(ordered), MAX_HISTORY), items, idx, "SEL=view BACK=exit")
+        render_menu("Inbox (%d/%d)" % (len(ordered), MAX_HISTORY), items, idx, "SEL=view BACK")
         ev = wait_menu_event()
         if ev == 'up':
             idx = (idx - 1) % len(ordered)
@@ -695,20 +837,61 @@ def menu_inbox():
         elif ev == 'select':
             entry = ordered[idx]
             entry['read'] = True   # mutates the same dict stored in _message_history
-            summary = _summarize_incoming(entry['type'], entry['text'])
+            summary = _summarize_incoming(entry)
             # Blank row after the "From <node>" line, message content
             # starts on row 3 - matches the spacing used elsewhere.
-            render_text_screen(["From " + entry['from'], ""] + summary, "BACK=return")
+            render_text_screen(["From " + entry['from'], ""] + summary, "SEL=del BACK")
+            deleted = False
             while True:
-                evs = poll_events()
-                drain_lora_rx()   # same class of gap as show_incoming_message() - keep draining while viewing
-                gps.poll()
-                if 'sos' in evs:
-                    trigger_sos()
-                    render_text_screen(["From " + entry['from'], ""] + summary, "BACK=return")
-                elif 'back' in evs:
+                # FIX (field testing): previously hand-rolled this loop with
+                # its own poll_events()/drain_lora_rx() - it correctly kept
+                # ACKing incoming packets while viewing a message, but never
+                # checked _pending_incoming, so a message that arrived HERE
+                # was silently queued and only actually shown once the user
+                # backed out to the Inbox list. Using wait_menu_event() (the
+                # same helper every other screen already uses) fixes this
+                # for free - it already shows a pending incoming message and
+                # returns 'redraw' once dismissed, at which point this loop
+                # just re-draws its own screen, i.e. "return to where you
+                # were" rather than jumping anywhere else. Bonus: this also
+                # gives this screen the same 3-minute inactivity timeout
+                # every other screen has, which it was previously missing
+                # entirely.
+                ev2 = wait_menu_event()
+                if ev2 == 'back':
                     break
-                time.sleep_ms(20)
+                elif ev2 == 'sos':
+                    trigger_sos()
+                elif ev2 == 'select':
+                    # Per feedback: per-message delete lives HERE, in the
+                    # same screen where the user is already reading the
+                    # message - bulk "clear everything" stays a separate,
+                    # deliberate action under Settings > Clear Data.
+                    render_text_screen(["Delete this", "message?"], "SEL=yes BACK=no")
+                    confirm_ev = wait_for_event()
+                    if confirm_ev == 'select':
+                        for i, h in enumerate(_message_history):
+                            if h is entry:
+                                del _message_history[i]
+                                break
+                        # Also remove from _pending_incoming if it's still
+                        # sitting there un-popped (e.g. deleted from Inbox
+                        # before its own live popup ever fired) - otherwise
+                        # a message the user just deleted could still pop
+                        # up moments later as if it had just arrived.
+                        for i, h in enumerate(_pending_incoming):
+                            if h is entry:
+                                del _pending_incoming[i]
+                                break
+                        message_flash(["Message", "Deleted"], 1200)
+                        deleted = True
+                        break
+                    elif confirm_ev == 'sos':
+                        trigger_sos()
+                render_text_screen(["From " + entry['from'], ""] + summary, "SEL=del BACK")
+            if deleted:
+                idx = 0   # list composition just changed - simplest safe
+                           # reset rather than trying to preserve position
 
 
 # ---------------------------------------------------------------- EVENT POLLING
@@ -1138,7 +1321,7 @@ def menu_messages():
     idx = 0
     items = ["Predefined", "Custom Text", "Morse Code"]
     while True:
-        render_menu("Message Menu", items, idx, "SEL=open BACK=exit")
+        render_menu("Message Menu", items, idx, "SEL=open BACK")
         ev = wait_menu_event()
         if ev == 'up':
             idx = (idx - 1) % len(items)
@@ -1180,8 +1363,15 @@ def acquire_gps_fix_interactive(action_label="Locating"):
         if gps.has_fix():
             return gps.get_cached_fix()
         elapsed_s = time.ticks_diff(time.ticks_ms(), start) // 1000
+        sat_count = gps.get_satellite_count()
         render_text_screen(
-            [action_label + "...", "%ds (up to ~5min)" % elapsed_s, "", "SOS still works"],
+            [
+                action_label + "...",
+                "%dm%02ds (~5min)" % (elapsed_s // 60, elapsed_s % 60),
+                "Sats in view: %d" % sat_count,
+                "",
+                "SOS still works",
+            ],
             "BACK=cancel",
         )
         ev = wait_for_event(timeout_ms=1000)   # redraw ~every second either way
@@ -1250,13 +1440,33 @@ def menu_save_location():
 def menu_location():
     idx = 0
     items = ["Send Live GPS", "Send Saved Loc", "Save Location"]
+    # FIX (field testing): this screen shows a LIVE hardware status
+    # ("OK"/"no fix") in its own title, unlike other menus whose content
+    # doesn't change while sitting idle. wait_menu_event() blocks
+    # indefinitely until a real button/SOS/message event - so if the fix
+    # goes stale while the user is just looking at this screen (not
+    # pressing anything), the title kept showing the OLD status until
+    # something happened to force a redraw. has_fix() itself was already
+    # correct (proven by the very next screen, "Finding you", correctly
+    # showing no fix) - only the DISPLAY wasn't proactively re-checking.
+    # Fixed by polling every ~1s (same pattern acquire_gps_fix_interactive()
+    # already uses) while still tracking real inactivity time separately,
+    # so the normal 3-minute idle-to-home behaviour is unchanged - only
+    # genuine button/SOS/message events reset that clock, not these
+    # periodic redraw ticks.
+    idle_start = time.ticks_ms()
     while True:
         gps_status = "OK" if gps.has_fix() else "no fix"
         # No space before "[" - "Location [no fix]" is 17 chars (one over
         # the 16-char row limit), which silently clipped the closing "]".
         # "Location[no fix]" is exactly 16.
         render_menu("Location[%s]" % gps_status, items, idx, "SEL/SEND=go BACK")
-        ev = wait_menu_event()
+        ev = wait_for_event(timeout_ms=1000)
+        if ev is None:
+            if time.ticks_diff(time.ticks_ms(), idle_start) >= INACTIVITY_MENU_MS:
+                raise GoHome()
+            continue   # just a redraw tick - loop back, no real event happened
+        idle_start = time.ticks_ms()   # a real event happened - reset the idle clock
         if ev == 'up':
             idx = (idx - 1) % len(items)
         elif ev == 'down':
@@ -1271,13 +1481,207 @@ def menu_location():
                 if fix is None:
                     continue   # cancelled with BACK
                 lat, lon = fix
+                # Time-of-fix (Sri Lanka local), from the GPS's own
+                # satellite-synced UTC field - Send Live GPS only, since
+                # that's the flow where "when was this actually taken"
+                # is meaningful; Send Saved Loc's coordinates don't
+                # currently carry a save-time to show here.
+                fix_time = gps.get_cached_fix_time()
                 payload = "TYPE:GPS|LAT:%.5f|LON:%.5f" % (lat, lon)
+                sent_lines = ["Sent GPS loc:", "%.5f,%.5f" % (lat, lon)]
+                if fix_time:
+                    payload += "|TIME:%s" % fix_time
+                    sent_lines.append(fix_time)
                 acked = send_over_radio(payload)
-                flash_send_result(acked, ["Sent GPS loc:", "%.5f,%.5f" % (lat, lon)])
+                flash_send_result(acked, sent_lines, delay_ms=1800)
             elif idx == 1:
                 menu_send_saved_location()
             elif idx == 2:
                 menu_save_location()
+
+
+# ---------------------------------------------------------------- SETTINGS MENU
+# Config-only, by design - Predefined/Custom Messages and Inbox stay
+# exactly where they are (under Send Message / on the main menu), not
+# moved in here. Those are core, safety-critical functions for this
+# device; adding a navigation layer in front of them would work against
+# the same "reachable fast, under stress" reasoning used to justify SOS
+# and Blind Morse being available from anywhere.
+
+def menu_settings():
+    idx = 0
+    items = ["Brightness", "Encoder Dir", "Device Info", "Clear Data"]
+    while True:
+        render_menu("Settings", items, idx, "SEL=open BACK")
+        ev = wait_menu_event()
+        if ev == 'up':
+            idx = (idx - 1) % len(items)
+        elif ev == 'down':
+            idx = (idx + 1) % len(items)
+        elif ev == 'back':
+            return
+        elif ev == 'sos':
+            trigger_sos()
+        elif ev == 'select':
+            if idx == 0:
+                menu_brightness()
+            elif idx == 1:
+                menu_encoder_direction()
+            elif idx == 2:
+                menu_device_info()
+            elif idx == 3:
+                menu_clear_data()
+
+
+def menu_brightness():
+    """Live-preview: each UP/DOWN press applies the new level immediately
+    so the user SEES the effect while adjusting, rather than guessing and
+    confirming blind. Only persisted to flash on exit (BACK) - stepping
+    through levels while deciding doesn't wear out flash with a write
+    per keypress."""
+    try:
+        idx = BRIGHTNESS_LEVELS.index(_settings['brightness'])
+    except ValueError:
+        idx = len(BRIGHTNESS_LEVELS) - 1   # persisted value doesn't match a
+                                             # known level (e.g. settings file
+                                             # from an older version) - default
+                                             # to brightest rather than guess
+    while True:
+        render_text_screen(
+            ["Brightness", "", "Level %d of %d" % (idx + 1, len(BRIGHTNESS_LEVELS))],
+            "UP/DN=adj BACK",
+        )
+        ev = wait_menu_event()
+        if ev == 'up':
+            idx = min(idx + 1, len(BRIGHTNESS_LEVELS) - 1)
+            _apply_brightness(BRIGHTNESS_LEVELS[idx])
+        elif ev == 'down':
+            idx = max(idx - 1, 0)
+            _apply_brightness(BRIGHTNESS_LEVELS[idx])
+        elif ev == 'back':
+            _settings['brightness'] = BRIGHTNESS_LEVELS[idx]
+            _save_settings()
+            return
+        elif ev == 'sos':
+            trigger_sos()
+
+
+def menu_encoder_direction():
+    global ENCODER_DIRECTION_INVERTED
+    while True:
+        state = "Inverted" if ENCODER_DIRECTION_INVERTED else "Normal"
+        render_text_screen(
+            ["Encoder Dir", "", "Now: " + state, "SEL=toggle"],
+            "BACK=exit",
+        )
+        ev = wait_menu_event()
+        if ev == 'select':
+            ENCODER_DIRECTION_INVERTED = not ENCODER_DIRECTION_INVERTED
+            _settings['encoder_inverted'] = ENCODER_DIRECTION_INVERTED
+            _save_settings()
+            beep_select_ok()
+        elif ev == 'back':
+            return
+        elif ev == 'sos':
+            trigger_sos()
+
+
+def menu_device_info():
+    # render_text_screen used instead of render_topic_screen: this
+    # screen is reachable only via Settings > Device Info, so the
+    # explicit "Device Info" heading + blank-gap layout isn't essential
+    # context, and dropping it leaves more row budget for the content.
+    rssi_str = ("%d dBm" % _last_rssi) if _last_rssi is not None else "--"
+    snr_str = ("%.1f dB" % _last_snr) if _last_snr is not None else "--"
+    info = [
+        "Node ID: " + NODE_ID,
+        "LoRa: %.1f MHz" % LORA_FREQUENCY_MHZ,
+        "RSSI: " + rssi_str,
+        "SNR: " + snr_str,
+    ]
+    render_text_screen(info, "BACK=exit")
+    while True:
+        # Same fix/reasoning as the Inbox detail view - wait_menu_event()
+        # already handles draining, SOS, and interrupting for a pending
+        # incoming message; a hand-rolled poll_events() loop here would
+        # silently queue any message that arrives while this screen is open.
+        ev = wait_menu_event()
+        if ev == 'back':
+            return
+        if ev == 'sos':
+            trigger_sos()
+        render_text_screen(info, "BACK=exit")
+
+
+def menu_clear_data():
+    idx = 0
+    items = ["Clear Locations", "Clear Msg Hist"]
+    while True:
+        render_menu("Clear Data", items, idx, "SEL=go BACK=exit")
+        ev = wait_menu_event()
+        if ev == 'up':
+            idx = (idx - 1) % len(items)
+        elif ev == 'down':
+            idx = (idx + 1) % len(items)
+        elif ev == 'back':
+            return
+        elif ev == 'sos':
+            trigger_sos()
+        elif ev == 'select':
+            if idx == 0:
+                menu_clear_locations()
+            elif idx == 1:
+                _confirm_clear_history()
+
+
+def menu_clear_locations():
+    """Per-slot clear, with a "Clear All" entry at the end - per
+    feedback, since there are only 3 slots total, delete-one-by-one
+    makes more sense as the primary flow than an all-or-nothing wipe,
+    with the bulk option still available as the last item in the list."""
+    idx = 0
+    while True:
+        items = list(SLOT_NAMES) + ["Clear All"]
+        render_menu("Clear Locations", items, idx, "SEL=go BACK=exit")
+        ev = wait_menu_event()
+        if ev == 'up':
+            idx = (idx - 1) % len(items)
+        elif ev == 'down':
+            idx = (idx + 1) % len(items)
+        elif ev == 'back':
+            return
+        elif ev == 'sos':
+            trigger_sos()
+        elif ev == 'select':
+            if idx == len(items) - 1:   # "Clear All"
+                render_text_screen(["Clear ALL saved", "locations?"], "SEL=yes BACK=no")
+                confirm = wait_for_event()
+                if confirm == 'select':
+                    ok = gps.clear_locations()
+                    message_flash(["Locations", "Cleared"] if ok else "Clear Failed", 1200)
+                    return   # nothing left to browse - back to Clear Data
+                elif confirm == 'sos':
+                    trigger_sos()
+            else:
+                slot = items[idx]
+                render_text_screen(["Clear " + slot + "?"], "SEL=yes BACK=no")
+                confirm = wait_for_event()
+                if confirm == 'select':
+                    ok = gps.clear_location(slot)
+                    message_flash([slot, "Cleared"] if ok else [slot, "Clear Failed"], 1200)
+                elif confirm == 'sos':
+                    trigger_sos()
+
+
+def _confirm_clear_history():
+    render_text_screen(["Clear ALL msg", "history?"], "SEL=yes BACK=no")
+    ev = wait_for_event()
+    if ev == 'select':
+        _message_history.clear()
+        _pending_incoming.clear()
+        message_flash("History Cleared", 1200)
+    elif ev == 'sos':
+        trigger_sos()
 
 
 # ---------------------------------------------------------------- SLEEP / IDLE
@@ -1334,7 +1738,7 @@ def main_menu():
     idx = 0
     while True:
         unread = sum(1 for h in _message_history if not h.get('read'))
-        items = ["Send Message", "Location", "Inbox [%d]" % unread]
+        items = ["Send Message", "Location", "Inbox [%d]" % unread, "Settings"]
         # "SEL=open  SOS=alert" (20 chars) was silently clipped past the
         # ~16-char-per-row font limit - shortened so it renders in full.
         # Kept deliberately even though SOS already works from every
@@ -1366,6 +1770,8 @@ def main_menu():
                 menu_location()
             elif idx == 2:
                 menu_inbox()
+            elif idx == 3:
+                menu_settings()
 
 
 # ---------------------------------------------------------------- BOOT SELF-TEST
@@ -1447,9 +1853,22 @@ def boot_self_test():
             beep_error(times=3, ms=200)
             render_text_screen([name.upper() + " ERROR", "", "Press SEND to", "Continue"])
             while True:
-                if 'transmit' in poll_events():
+                # FIX: previously a bare poll_events() loop with no
+                # drain_lora_rx()/pending-incoming handling at all - if an
+                # earlier self-test step (e.g. LoRa) already passed and a
+                # LATER one (e.g. GPS) then fails, the radio is fully live
+                # here and any incoming message would go completely
+                # unhandled - not even ACKed - while stuck on this screen.
+                # Deliberately wait_for_event() and NOT wait_menu_event():
+                # boot_self_test() runs before main()'s try/except GoHome,
+                # so the exception-raising 3-min-timeout variant would
+                # crash an uncaught boot instead of gracefully going home.
+                ev = wait_for_event()
+                if ev == 'transmit':
                     break
-                time.sleep_ms(20)
+                if ev == 'sos':
+                    trigger_sos()
+                    render_text_screen([name.upper() + " ERROR", "", "Press SEND to", "Continue"])
             lines.append("SKIP " + name)
             render_text_screen(lines[-6:])
             time.sleep_ms(200)

@@ -1,14 +1,22 @@
 # RescueLink
 
-**Stage 05 · Controls and accessibility**  
+**Stage 06 · Device settings and diagnostics**  
 Raspberry Pi Pico · MicroPython · Individual Design Project, General Sir John Kotelawala Defence University
 
 RescueLink explores how people can exchange short messages and locations when cellular service and internet access are unavailable. The project grew out of Dihindu Bandara’s experience of a prolonged blackout in Kandy during Cyclone Ditwah.
 
-Stage 05 focuses on the controls a user needs when the screen is hard to read. The encoder tracks both signals, and an SOS button release can wake the display and start the alert in a single action. The two-way LoRa protocol and saved GPS locations carry forward from [Stage 04](https://github.com/dihindubandara/rescue-link/tree/v0.4.0).
+Stage 06 adds a way to check two things in the field. Is the GPS position still current? What can the radio tell us about the last packet? The [previous stage](https://github.com/dihindubandara/rescue-link/tree/v0.5.0) introduced the encoder and Morse shortcuts used to navigate these screens.
 
 > [!WARNING]
 > **Experimental firmware.** A radio acknowledgement does not establish that a person read the message or that help is on the way. A missing reply leaves delivery uncertain. Do not rely on this prototype in an emergency.
+
+## Check a node
+
+1. Open **Settings → Brightness**. Use UP or DOWN to preview five levels, then BACK to save. Use **Encoder Dir** to reverse navigation.
+2. Open **Location → Send Live GPS**. The satellite count shows search progress. A valid fix must be younger than ten seconds. BACK cancels the search.
+3. Open **Settings → Device Info**. **RSSI** describes the last received packet. The historical driver reads channel RSSI as SNR. Disregard the SNR display in this revision.
+
+See the [stage guide](docs/stage-06.md) for driver versions, GPS limitations and example packets.
 
 ## Try Morse input
 
@@ -21,11 +29,11 @@ Start at the main menu, in a submenu using the shared input loop, or with the di
 | Press SEND | Attempt to send `TYPE:MOR|MSG:A` and leave the mode. |
 | Hold and release MORSE again instead | Exit without sending. |
 
-The [controls guide](docs/stage-05.md) explains when the shortcut is available and how to interpret the cues. The interface still needs the OLED to initialize at boot.
+The [stage guide](docs/stage-06.md) explains when the shortcut is available and how to interpret the cues. The interface still needs the OLED to initialize at boot.
 
 ## Follow a message
 
-Suppose NODE1 sends the text `OK` to NODE2. The radio first reports local transmission completion. NODE1 then listens for up to 6 seconds for a matching acknowledgement (ACK).
+Suppose NODE1 sends the text `OK` to NODE2. The radio first reports local transmission completion. NODE1 then uses a nominal 6-second window for a matching acknowledgement (ACK).
 
 ```mermaid
 sequenceDiagram
@@ -47,7 +55,7 @@ The sender uses MID for the transmission number and reserves ID for the preset c
 
 ## Run the prototype
 
-- [Setup and pin assignments](docs/stage-05.md) covers the Pico connections, boot checks and controls.
+- [Setup and pin assignments](docs/stage-06.md) covers the Pico connections, boot checks and controls.
 - [Verification](docs/verification.md) explains the desktop tests, bench checks and limitations.
 - [Development history](CHANGELOG.md) links the archived stages.
 

@@ -1,15 +1,31 @@
-# Stage 05 · Controls and accessibility
+# Stage 06 · Device settings and diagnostics
 
-[Overview](../README.md) · [Desktop and bench checks](verification.md) · [Stage 04](https://github.com/dihindubandara/rescue-link/tree/v0.4.0)
+[Overview](../README.md) · [Desktop and bench checks](verification.md) · [Stage 05](https://github.com/dihindubandara/rescue-link/tree/v0.5.0)
 
 ## Reproduce the snapshot
 
-This revision preserves `main12.py` as `main.py`. The driver pairing follows Stage 04 and is inferred from the imports and APIs. The archive does not record which binaries ran on each board. `lora_driver1.py` is the first archived radio driver with modem settings, continuous reception and packet polling. `gps_driver1.py` provides the cached fix and named slots used here. Both are stored under the module names the application imports.
+This checkout preserves `main13.py` as `firmware/main.py`. Each commit uses the filenames expected by the Pico imports. The firmware bytes, including comments and indentation, match the original Older Versions archive. Driver pairings are inferred from the available methods and archive timestamps. There is no per-board deployment manifest.
+
+| Application | GPS module | LoRa module | Change |
+| --- | --- | --- | --- |
+| main13.py | gps_driver2.py | lora_driver2.py | Settings and GPS freshness |
+
+The [changelog](../CHANGELOG.md) links earlier commits. Use the entire firmware directory from one commit to keep its driver interfaces together.
 
 1. Start with the [desktop tests](verification.md) for a reproducible exchange without radio hardware.
 2. For a bench setup, use two MicroPython Picos with compatible SX1278 modules, antennas and the peripherals below. Back up each filesystem. Copy the five supporting modules from [firmware](../firmware/) to each board root.
 3. The archived source identifies NODE1. In a separate deployment copy for the second board, set `NODE_ID` to `"NODE2"`. Copy each board’s `main.py` last. Keep both boards on the same protocol revision.
 4. Verify the radio self-test on each board. Skipping an error with SEND leaves the radio unavailable. Use synthetic positions for demonstrations. Only operate where the selected radio settings are permitted.
+
+## Settings and storage
+
+Brightness previews OLED contrast values 40, 90, 140, 190 and 255. BACK writes the choice. SELECT in Encoder Dir toggles and saves the direction immediately. The application writes a temporary file before renaming it to `device_settings.json`. Missing or unreadable settings fall back to maximum brightness and normal direction. A save failure is logged to the console, so verify persistence after restarting.
+
+Clear Data separates inbox history from the saved coordinates. Back up `saved_locations.json` before clearing a slot or all positions. Restarting clears the inbox and retains the saved files.
+
+## Reading Device Info
+
+**RSSI** describes the last received packet. The historical driver reads channel RSSI as SNR. Disregard the SNR display in this revision. A dash pair means no value is available. Packet RSSI is reported in dBm and SNR in dB.
 
 ## Encoder and wake-up
 
@@ -21,7 +37,7 @@ After 30 seconds at the main menu the OLED turns off. The Pico still polls input
 
 Hold MORSE for at least 1.5 seconds and release. The shared event loop and idle loop recognize this gesture. SOS has priority if both events arrive together. A guard prevents an exit gesture from starting a second session and resets even if a timeout interrupts the session.
 
-Some screens read buttons directly. In particular, the incoming message popup, inbox detail view and ACK wait do not use the shared shortcut handler. Close the popup or return to a menu before entering the mode. The shortcut cannot bypass a failed OLED startup.
+Some screens read buttons directly. In particular, incoming message popups do not use the shared shortcut handler. Close the popup or return to a menu before entering the mode. The shortcut cannot bypass a failed OLED startup.
 
 | Input | Effect in Blind Morse mode |
 | --- | --- |
@@ -55,6 +71,7 @@ At startup the driver checks the version register for 0x12. The application swit
 | MID | Transmission number, wrapping after 9999 |
 | TYPE | PRE, TXT, MOR, SOS, GPS or LOC |
 | MSG | Preset text, custom text, decoded Morse or emergency message |
+| TIME | Optional local fix time for live GPS |
 | SLOT, LAT, LON | Saved slot name where applicable and coordinates |
 | ACK | Number echoed by the receiving node |
 
@@ -97,7 +114,7 @@ The event loop calls `gps.poll()` while waiting for input. The idle loop also po
 
 **Send Live GPS** and **Save Location** use the same search screen. If the cache is empty, the screen updates about once a second. The five-minute hint is an estimate. The search has no fixed deadline or three-minute menu timeout. BACK cancels and SOS invokes the alert handler before the search resumes. The separate three-second `get_live_fix()` fallback is not used by this screen.
 
-Once cached, a fix has no age limit. A void sentence or loss of UART traffic leaves the previous coordinates available. The label “OK” means a fix was acquired at some point during this boot.
+A void GPRMC sentence clears the fix. At an age of 10,000 ms, `has_fix()` rejects even a retained coordinate pair. GPGSV counts satellites in view independently. When the receiver provides timing data, live packets can include the fix time in Sri Lanka local time (UTC+05:30). Saved slots contain coordinates only.
 
 ## Saving and sending
 
@@ -112,7 +129,7 @@ The driver updates RAM first, writes `saved_locations.json.tmp`, then renames it
 ### Example location packets
 
 ```text
-FROM:NODE1|MID:2|TYPE:GPS|LAT:7.50000|LON:80.25000
+FROM:NODE1|MID:2|TYPE:GPS|LAT:7.50000|LON:80.25000|TIME:01/01 01:30 LKT
 FROM:NODE1|MID:3|TYPE:LOC|SLOT:Home2|LAT:7.50000|LON:80.25000
 ```
 
