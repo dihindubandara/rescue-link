@@ -109,7 +109,7 @@ class Stage06(unittest.TestCase):
         self.uart.read.return_value = b"$GPRMC,000000,A,0730.000,N,08015.000,E\n"
         with patch.object(self.app, "poll_events", return_value=["select"]):
             self.assertEqual(self.app.wait_for_event(), "select")
-        self.assertEqual(self.app.acquire_gps_fix_interactive(), (7.5, 80.25))
+        self.assertEqual(self.app.acquire_gps_fix_interactive(), (7.5, 80.25, None))
 
     def test_sleep_polls_receiver(self):
         with patch.object(self.app, "poll_events", side_effect=[[], ["back"]]), \
@@ -138,7 +138,7 @@ class Stage06(unittest.TestCase):
 
     def test_live_payload_and_display(self):
         with patch.object(self.app, "wait_for_event", side_effect=["select", "back"]), \
-                patch.object(self.app, "acquire_gps_fix_interactive", return_value=(7.5, 80.25)), \
+                patch.object(self.app, "acquire_gps_fix_interactive", return_value=(7.5, 80.25, None)), \
                 patch.object(self.app, "send_over_radio") as send:
             self.app.menu_location()
             send.assert_called_once_with("TYPE:GPS|LAT:7.50000|LON:80.25000")
@@ -147,7 +147,7 @@ class Stage06(unittest.TestCase):
 
     def test_save_display(self):
         with patch.object(self.app, "wait_menu_event", side_effect=["select", "back"]), \
-                patch.object(self.app, "acquire_gps_fix_interactive", return_value=(7.5, 80.25)):
+                patch.object(self.app, "acquire_gps_fix_interactive", return_value=(7.5, 80.25, None)):
             self.app.menu_save_location()
         self.app.oled.text.assert_any_call("Saved Home1:", 0, 24)
         self.app.oled.text.assert_any_call("7.5000,80.2500", 0, 34)
@@ -492,6 +492,20 @@ class Stage06(unittest.TestCase):
         with patch.object(a, "wait_menu_event", side_effect=["transmit", "morse_long"]) as events:
             a.blind_morse_mode()
             self.assertEqual(events.call_count, 2)
+
+    def test_cancel_requests_sleep(self):
+        a = self.app
+        with patch.object(a, "wait_for_event", return_value="back"):
+            self.assertIsNone(a.acquire_gps_fix_interactive())
+        self.assertTrue(a.gps.asleep)
+        self.assertEqual(self.uart.write.call_count, 2)
+        self.assertEqual(self.uart.write.call_args_list[0].args[0], bytes([255, 255]))
+
+    def test_capture_before_sleep(self):
+        a = self.app
+        a.gps._parse_gprmc(b"$GPRMC,200000,A,0730.000,N,08015.000,E,0,0,311225")
+        self.assertEqual(a.acquire_gps_fix_interactive(), (7.5, 80.25, "01/01 01:30 LKT"))
+        self.assertFalse(a.gps.has_fix())
 
 
 if __name__ == "__main__":

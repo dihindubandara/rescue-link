@@ -2,7 +2,11 @@
 
 ## Stage 06 · Device settings and diagnostics
 
-### main14.py · Continuous Blind Morse input
+### main15.py · GPS sleep experiment
+
+Request wake before acquisition and sleep on exit. Capture the timestamp alongside coordinates before clearing the fix.
+
+### [main14.py](https://github.com/dihindubandara/rescue-link/tree/bf10caf0863b4a85e88d4f59b0d86f88b3c7b95e) · Continuous Blind Morse input
 
 Keep the mode active after SEND, signal empty sends and skip deletion prompts for empty location slots.
 

@@ -73,6 +73,24 @@ def _add_one_day(dd, mm, yy):
 # letting a genuinely stale fix pass as current for long.
 FIX_STALE_MS = 10_000
 
+# UBX-RXM-PMREQ packet requesting indefinite backup/standby mode.
+# Class=0x02 (RXM), ID=0x41 (PMREQ), 8-byte payload: duration=0 (infinite -
+# stays asleep until explicitly woken, not a fixed timer), flags=0x00000002
+# (the "backup" bit). Checksum independently verified against the u-blox 6
+# Fletcher-8 algorithm (Class through end of payload, sync chars and
+# checksum itself excluded) - not just copied on faith from a reference.
+# VCC stays powered throughout - this is a software-level low-power state,
+# not a physical power cut, so ephemeris/almanac survive for a fast
+# warm/hot start on wake rather than forcing a cold start every time.
+_UBX_GPS_SLEEP = bytes([
+    0xB5, 0x62,               # UBX sync chars
+    0x02, 0x41,               # Class: RXM, ID: PMREQ
+    0x08, 0x00,               # Payload length = 8 (little-endian)
+    0x00, 0x00, 0x00, 0x00,   # Duration = 0 (infinite / until woken)
+    0x02, 0x00, 0x00, 0x00,   # Flags = backup mode
+    0x4D, 0x3B,               # Checksum
+])
+
 
 class GPSReader:
     def __init__(self, uart):
@@ -91,6 +109,12 @@ class GPSReader:
                                   # counter refreshed on a ~1s cadence by
                                   # the same background poll() loop that
                                   # already drives everything else here.
+        self.asleep = False   # NOT set True here - main.py's boot self-test
+                                # needs to see genuine NMEA chatter to confirm
+                                # the module is actually present, so it calls
+                                # sleep() itself once that check has already
+                                # passed, rather than starting asleep from
+                                # construction and breaking that check.
         self.locations = {}   # slot name -> [lat, lon]
         self._load_locations()
 
@@ -228,11 +252,42 @@ class GPSReader:
         the few seconds after the user opens the Location menu - the
         module's hardware buffer is small and old data gets overwritten
         if nobody reads it in time."""
+        if self.asleep:
+            # Cheap early-exit while in PSM backup mode - the module isn't
+            # emitting NMEA sentences at all right now, so _poll_lines()
+            # would just find an empty buffer anyway; skipping straight
+            # past it avoids even that small amount of UART bus traffic
+            # on every single main-loop tick while GPS is deliberately
+            # powered down for the session.
+            return
         for line in self._poll_lines():
             if line.startswith(b"$GPRMC"):
                 self._parse_gprmc(line)
             elif line.startswith(b"$GPGSV"):
                 self._parse_gpgsv(line)
+
+    def sleep(self):
+        """Puts the GPS into UBX backup/standby mode (see _UBX_GPS_SLEEP)
+        to save power whenever no fix is currently needed. Also
+        invalidates any cached fix immediately - once asleep, no new fix
+        is coming until wake() is called, and there's no reason to wait
+        for has_fix()'s own staleness timeout to eventually notice that
+        on its own when we already know it for certain right now."""
+        self.uart.write(_UBX_GPS_SLEEP)
+        self.asleep = True
+        self._invalidate_fix()
+
+    def wake(self):
+        """Wakes the GPS from backup mode. Per the u-blox spec, ANY UART
+        activity triggers this - the module isn't parsing protocol while
+        asleep, it just needs an edge on its RX line to fire the wake
+        interrupt, so the specific byte value sent here doesn't matter.
+        Doesn't block waiting for the module to be fully ready - the
+        caller's own fix-acquisition loop (acquire_gps_fix_interactive()
+        in main.py) already polls patiently and tolerates a warm/cold
+        start taking real time, so there's nothing extra to do here."""
+        self.uart.write(b'\xFF\xFF')
+        self.asleep = False
 
     def has_fix(self):
         """True only if a fix was captured AND it's still fresh. Two

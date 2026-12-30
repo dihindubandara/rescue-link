@@ -4,12 +4,13 @@
 
 ## Reproduce the snapshot
 
-This checkout preserves `main14.py` as `firmware/main.py`. Each commit uses the filenames expected by the Pico imports. The firmware bytes, including comments and indentation, match the original Older Versions archive. Driver pairings are inferred from the available methods and archive timestamps. There is no per-board deployment manifest.
+This checkout preserves `main15.py` as `firmware/main.py`. Each commit uses the filenames expected by the Pico imports. The firmware bytes, including comments and indentation, match the original Older Versions archive. Driver pairings are inferred from the available methods and archive timestamps. There is no per-board deployment manifest.
 
 | Application | GPS module | LoRa module | Change |
 | --- | --- | --- | --- |
 | main13.py | gps_driver2.py | lora_driver2.py | Settings and GPS freshness |
 | main14.py | gps_driver2.py | lora_driver2.py | Continuous Blind Morse input |
+| main15.py | gps_driver3.py | lora_driver2.py | GPS sleep experiment |
 
 The [changelog](../CHANGELOG.md) links earlier commits. Use the entire firmware directory from one commit to keep its driver interfaces together.
 
@@ -116,6 +117,12 @@ The event loop calls `gps.poll()` while waiting for input. The idle loop also po
 **Send Live GPS** and **Save Location** use the same search screen. If the cache is empty, the screen updates about once a second. The five-minute hint is an estimate. The search has no fixed deadline or three-minute menu timeout. BACK cancels and SOS invokes the alert handler before the search resumes. The separate three-second `get_live_fix()` fallback is not used by this screen.
 
 A void GPRMC sentence clears the fix. At an age of 10,000 ms, `has_fix()` rejects even a retained coordinate pair. GPGSV counts satellites in view independently. When the receiver provides timing data, live packets can include the fix time in Sri Lanka local time (UTC+05:30). Saved slots contain coordinates only.
+
+### GPS sleep experiment
+
+After self-test the application requests sleep. A search sends wake bytes, captures the fix and time together, then requests sleep again on success or cancellation. The driver clears the cached fix and stops parsing while marked asleep. This can leave the menu showing no fix immediately after a successful search.
+
+The project’s later hardware notes report continued UART traffic despite the sleep request. The software flag cannot confirm receiver standby or reduced power consumption. The archived build retains these commands for reproducibility.
 
 ## Saving and sending
 

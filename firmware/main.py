@@ -1381,34 +1381,61 @@ def acquire_gps_fix_interactive(action_label="Locating"):
     wait_for_event() machinery, so SOS fires immediately if pressed, and
     BACK lets the user cancel the search entirely.
 
-    Returns (lat, lon) once a fix is found, or None if the user cancelled.
+    Returns (lat, lon, fix_time) once a fix is found - fix_time is the
+    "DD/MM HH:MM LKT" string from gps.get_cached_fix_time(), captured
+    HERE and returned directly rather than left for the caller to fetch
+    afterward. That matters now: the finally-block below puts the GPS
+    back to sleep on the way out, which invalidates the cached fix
+    (time included) as part of the same cleanup - a caller that tried
+    to call get_cached_fix_time() itself after this function returns
+    would always get None, silently losing the TIME field on every
+    single "Send Live GPS" from here on. Returns None (not a tuple) if
+    the user cancelled.
 
-    Note: deliberately uses wait_for_event(), not wait_menu_event() - an
-    ongoing GPS search the user asked for isn't "inactivity", so it's
-    intentionally exempt from the 3-minute idle-timeout-to-home behavior.
+    PSM: wakes the GPS on entry and puts it back to sleep on every exit
+    path (fix found, user cancelled, or anything else) via try/finally -
+    GPS is only ever awake while one of these two flows is actually
+    open, asleep everywhere else. One visible side effect worth knowing:
+    Location[OK] on the Location menu will revert to Location[no fix]
+    shortly after you leave here, even right after a successful send -
+    that's intentional, not a bug. The fix genuinely stops being current
+    the moment the module goes back to sleep, and letting a stale "OK"
+    linger is exactly the bug an earlier field test already caught once
+    (see has_fix()'s staleness handling in gps_driver.py). The send
+    confirmation screen itself is the "yes, this worked" feedback; the
+    menu title answers a different question - "is a fix current right
+    now" - and once asleep, the honest answer is no.
     """
-    start = time.ticks_ms()
-    while True:
-        if gps.has_fix():
-            return gps.get_cached_fix()
-        elapsed_s = time.ticks_diff(time.ticks_ms(), start) // 1000
-        sat_count = gps.get_satellite_count()
-        render_text_screen(
-            [
-                action_label + "...",
-                "%dm%02ds (~5min)" % (elapsed_s // 60, elapsed_s % 60),
-                "Sats in view: %d" % sat_count,
-                "",
-                "SOS still works",
-            ],
-            "BACK=cancel",
-        )
-        ev = wait_for_event(timeout_ms=1000)   # redraw ~every second either way
-        if ev == 'sos':
-            trigger_sos()
-        elif ev == 'back':
-            return None
-        # any other event, or a plain timeout tick - just loop and redraw
+    gps.wake()
+    try:
+        start = time.ticks_ms()
+        while True:
+            if gps.has_fix():
+                lat, lon = gps.get_cached_fix()
+                fix_time = gps.get_cached_fix_time()   # captured NOW, before
+                                                          # the finally block's
+                                                          # sleep() invalidates it
+                return lat, lon, fix_time
+            elapsed_s = time.ticks_diff(time.ticks_ms(), start) // 1000
+            sat_count = gps.get_satellite_count()
+            render_text_screen(
+                [
+                    action_label + "...",
+                    "%dm%02ds (~5min)" % (elapsed_s // 60, elapsed_s % 60),
+                    "Sats in view: %d" % sat_count,
+                    "",
+                    "SOS still works",
+                ],
+                "BACK=cancel",
+            )
+            ev = wait_for_event(timeout_ms=1000)   # redraw ~every second either way
+            if ev == 'sos':
+                trigger_sos()
+            elif ev == 'back':
+                return None
+            # any other event, or a plain timeout tick - just loop and redraw
+    finally:
+        gps.sleep()
 
 
 def _slot_menu_items():
@@ -1458,7 +1485,9 @@ def menu_save_location():
             fix = acquire_gps_fix_interactive("Saving " + slot)
             if fix is None:
                 continue   # user cancelled with BACK - stay on the slot list
-            lat, lon = fix
+            lat, lon, _fix_time = fix   # fix_time unused here - saved
+                                          # locations don't currently
+                                          # store a timestamp
             if gps.save_location(slot, lat, lon):
                 message_flash(["Saved " + slot + ":", "%.4f,%.4f" % (lat, lon)])
             else:
@@ -1509,13 +1538,16 @@ def menu_location():
                 fix = acquire_gps_fix_interactive("Finding you")
                 if fix is None:
                     continue   # cancelled with BACK
-                lat, lon = fix
-                # Time-of-fix (Sri Lanka local), from the GPS's own
-                # satellite-synced UTC field - Send Live GPS only, since
-                # that's the flow where "when was this actually taken"
-                # is meaningful; Send Saved Loc's coordinates don't
-                # currently carry a save-time to show here.
-                fix_time = gps.get_cached_fix_time()
+                # fix_time comes from the return tuple itself, captured
+                # BEFORE acquire_gps_fix_interactive()'s own sleep()-on-exit
+                # invalidated it - a separate gps.get_cached_fix_time()
+                # call here (the old approach) would now always return
+                # None, since by this point the GPS has already gone
+                # back to sleep and cleared its cached fix. Send Live GPS
+                # only, since that's the flow where "when was this
+                # actually taken" is meaningful; Send Saved Loc's
+                # coordinates don't currently carry a save-time to show.
+                lat, lon, fix_time = fix
                 payload = "TYPE:GPS|LAT:%.5f|LON:%.5f" % (lat, lon)
                 sent_lines = ["Sent GPS loc:", "%.5f,%.5f" % (lat, lon)]
                 if fix_time:
@@ -1908,6 +1940,13 @@ def boot_self_test():
             lines.append("SKIP " + name)
             render_text_screen(lines[-6:])
             time.sleep_ms(200)
+    # PSM: now that the self-test above has already confirmed presence
+    # (which needs to see genuine NMEA chatter - sleeping any earlier
+    # would make that check fail even on a perfectly working module),
+    # put the GPS to low power immediately. It stays asleep by default
+    # from here on, waking only for the duration of an actual Send Live
+    # GPS / Save Location flow (see acquire_gps_fix_interactive()).
+    gps.sleep()
     render_text_screen(lines[-5:] + ["Ready"])
     beep(morse.CONFIRM_FREQ, 150)
     time.sleep_ms(600)
