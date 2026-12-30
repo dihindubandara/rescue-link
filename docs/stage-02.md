@@ -1,0 +1,40 @@
+# Stage 02 · Hardware interfaces
+
+[Overview](../README.md) · [Verification](verification.md) · [Previous prototype](https://github.com/dihindubandara/rescue-link/tree/v0.1.0)
+
+## Reproduce the build
+
+The first Stage 02 snapshot uses the original `main1.py` as `main.py`. The application opens the display once before the boot checks. An OLED initialization error stops startup.
+
+1. Use a Pico running MicroPython or an equivalent simulator with the expected peripheral models. Back up the board filesystem first.
+2. Copy all five support modules from [firmware](../firmware/) to the board root. Copy `main.py` last. Keep the filenames as published.
+3. Restart with a serial console open. The main menu reads **N1 EMERGENCY**. Press SEND to bypass a failed LoRa or GPS check for a UI demonstration. Bypassing a check does not repair the connection.
+
+This snapshot includes Python sources only. The custom Wokwi chip models and simulator wiring project are separate dependencies. The signal map below follows the code and does not specify power connections or level conversion.
+
+## Pico signals
+
+| Peripheral | GPIO assignments | Configuration |
+| --- | --- | --- |
+| SSD1306 OLED | GP0 SDA, GP1 SCL | I²C0 at 400 kHz, 128 × 64, address 0x3C |
+| Navigation | GP2 UP, GP3 DOWN, GP4 BACK | Internal pull-ups |
+| Actions | GP5 SEND, GP6 SOS, GP7 MORSE | Internal pull-ups |
+| Feedback | GP8 buzzer, GP9 red LED, GP10 green LED | PWM buzzer, digital indicators |
+| Encoder | GP11 CLK, GP12 DT, GP13 switch | Falling-edge interrupt on CLK |
+| SX1278 | GP16 MISO, GP17 CS, GP18 SCK, GP19 MOSI | SPI0, 5 MHz, mode 0 |
+| Radio control | GP22 reset, GP26 DIO0 | DIO0 is assigned. The driver polls the IRQ register over SPI. |
+| NEO-6M | GP20 Pico TX → GPS RX, GP21 Pico RX ← GPS TX | UART1 at 9600 baud |
+
+## Controls
+
+Rotate the encoder or use UP/DOWN to navigate. Press the encoder to select. In the predefined and location menus, both SELECT and SEND activate the highlighted action. For custom text, SELECT adds a character and SEND submits the message.
+
+From the main menu, tap MORSE to compose or hold it for 1.5 seconds for Blind Morse mode. UP enters a dot, DOWN a dash and SELECT decodes a character. SOS plays the local distress pattern before attempting the alert. The SOS packet contains no coordinates.
+
+## Interpreting the hardware checks
+
+**GPS.** Startup checks for any UART bytes for about 1.5 seconds. A passing check does not establish a fix. Send Live GPS polls for up to three seconds and accepts an active GPRMC sentence. The parser converts degrees and minutes into decimal degrees, with negative signs for south and west. It does not verify the NMEA checksum. Before the first fix, a timeout produces “No GPS fix!”. Later, a void sentence or timeout can return cached coordinates. Save Home Loc keeps one position in RAM until restart.
+
+**Radio.** Startup expects register 0x42 to read 0x12. Sending writes the payload and polls for TxDone for up to one second. The driver does not set carrier frequency, spreading factor or bandwidth. There is no peer receive path. After local completion the application compares a random byte with 217 to choose feedback. This threshold says nothing about radio range.
+
+**Privacy.** Location actions can print precise coordinates to the serial console. Use synthetic sentences for demonstrations and remove real locations from shared logs.

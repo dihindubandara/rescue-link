@@ -1,41 +1,32 @@
-# Stage 01 · Verification
+# Stage 02 · Verification
 
-[Overview](../README.md) · [Setup and controls](stage-01.md)
+[Overview](../README.md) · [Setup](stage-02.md)
 
 ## Desktop checks
 
-From the repository root, run the [test suite](../tests/test_stage01.py) with Python 3.11 or later. It uses the standard library and substitutes a virtual clock, hardware interfaces, display and random input.
+Run from the repository root with Python 3.11 or newer. The [tests](../tests/test_stage02.py) use the standard library and load the original application, message catalog, Morse tables and both historical drivers. They substitute a virtual clock, deterministic random inputs, a display and MicroPython hardware interfaces.
 
 ```sh
-python -B tests/test_stage01.py -v
+python -B tests/test_stage02.py -v
+sha256sum -c docs/stage-02.sha256
 ```
 
-| Check | Expected result |
-| --- | --- |
-| Morse | All 36 characters round-trip, SOS encodes correctly and invalid symbols return a question mark. |
-| Mock GPS | Fixed random inputs produce predictable coordinates. A new receiver has no saved home. |
-| Preset selection | SELECT and SEND produce the same Need Water payload. |
-| Send boundary | A random byte of 216 succeeds and 217 fails. |
-| SOS | Both simulated outcomes print the emergency payload and display the same confirmation. |
+The second command checks the [six firmware hashes](stage-02.sha256) on systems with sha256sum.
 
-The simulation waits 400 ms and compares a random byte with 217. The resulting success probability is a programmed parameter. It conveys no information about radio range or packet delivery. The GPS startup check also uses a random byte. The LoRa startup check always returns true.
+| Area | Expected behavior |
+| --- | --- |
+| Display | An initial OLED error propagates before the menu starts. |
+| GPS | UART activity alone passes startup. Split sentences, southern and western coordinates, home storage and stale fixes are exercised. |
+| Radio | The driver accepts version 0x12 and rejects an unexpected version. A timeout or SPI exception skips the simulated acknowledgement. |
+| Messaging | The app prefixes NODE1, supports both preset actions and switches the simulated result between random values 216 and 217. |
+| SOS and Morse | The SOS screen still says SENT after a timeout. All 36 Morse characters round-trip. |
 
 ## Bench checklist
 
-These are manual checks to perform on a Pico. Record the board revision, MicroPython version, observations and any failed steps separately.
+These checks require equipment. Desktop tests provide no measurements of radio range, position accuracy, power consumption or actual delivery.
 
-- [ ] Confirm that the startup display, red and green LEDs and buzzer operate.
-- [ ] Navigate using both buttons and the encoder. Verify the switch selects the intended item.
-- [ ] Compare the serial output for a preset with the [README example](../README.md).
-- [ ] Compose a Morse letter and try an invalid sequence. Check the difference in feedback.
-- [ ] Save a home location, read it back and restart. Verify that the saved location is gone.
-- [ ] Leave the main menu idle for 30 seconds, wake it and verify the next input works.
-- [ ] Trigger SOS from the active main menu and compare the local pattern with the serial output.
-
-## Source integrity
-
-The [SHA-256 manifest](stage-01.sha256) covers the four original files. The entry point is stored as main.py so the Pico can start it automatically. To verify an extracted Stage 01 checkout on a system with sha256sum, run the following from the repository root.
-
-```sh
-(cd firmware && sha256sum -c ../docs/stage-01.sha256)
-```
+- [ ] Observe the OLED during a cold start and record any initialization errors.
+- [ ] Confirm that absent UART traffic produces the GPS error screen. Press SEND to continue.
+- [ ] Supply a synthetic active GPRMC sentence, then a void sentence. Compare the displayed position with the previous fix.
+- [ ] Save a home location and restart to verify that the stored position clears.
+- [ ] In a radio simulator, compare TxDone and timeout behavior with the same preset. Record the serial output and LED pattern separately.

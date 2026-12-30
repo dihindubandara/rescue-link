@@ -1,9 +1,14 @@
 # main.py
-# LoRa Emergency Communication Node - SINGLE NODE TEST BUILD
+# LoRa Emergency Communication Node - NODE 1
 #
-# This build still has NO real LoRa (SX1278) and NO real GPS (NEO-6M) wired -
-# both are mocked so the full UX can be proven out first. See send_over_radio()
-# and messages.MockGPS for the two swap points when the real modules go in.
+# Real SX1278 (LoRa) and NEO-6M (GPS) hardware wired in - see the HARDWARE
+# section below for the driver setup, and lora_driver.py / gps_driver.py
+# for the drivers themselves. lora_driver.SimpleLoRa is intentionally
+# minimal (matched to this project's earlier Wokwi simulation) - swap it
+# for a full driver (e.g. the community 'sx127x' library) once you need
+# real modem configuration; main.py only calls begin()/send(), so the
+# swap is a drop-in change. gps_driver.GPSReader does real NMEA parsing,
+# so it needs no changes for real hardware vs simulation.
 #
 # CONTROL PHILOSOPHY (per project feedback):
 #   - Rotary encoder click = SELECT  -> confirm/open/add-char/decode-symbol
@@ -20,18 +25,22 @@
 #   - 3 minutes with no input on ANY screen -> jump back to the main menu.
 #   - A further 30 seconds idle at the main menu -> OLED off, node goes into
 #     a low-poll "waiting for a message" idle loop, woken by any input.
-#     (Real hardware would also wake on the LoRa DIO0 IRQ pin when a packet
-#     arrives - noted at enter_sleep_mode() below; not simulated here since
-#     there is no radio yet in this build.)
-#   These numbers are intentionally long for real use. For fast Wokwi
-#   testing, temporarily shrink INACTIVITY_MENU_MS / INACTIVITY_SLEEP_MS.
+#     TODO: also wake on the LoRa DIO0 IRQ pin when a packet arrives - see
+#     enter_sleep_mode() below. Not yet wired since receiving isn't
+#     implemented in this build (send-only so far).
+#   These numbers are intentionally long for real use. For fast testing,
+#   temporarily shrink INACTIVITY_MENU_MS / INACTIVITY_SLEEP_MS.
 
 import time
 import urandom
-from machine import Pin, I2C, PWM
+from machine import Pin, I2C, PWM, SPI, UART
 from ssd1306 import SSD1306_I2C
 import morse
-from messages import PREDEFINED_MESSAGES, MockGPS
+from messages import PREDEFINED_MESSAGES
+from lora_driver import SimpleLoRa, LoRaError
+from gps_driver import GPSReader
+
+NODE_ID = "NODE1"   # change to "NODE2" etc. on the other node(s)
 
 # ---------------------------------------------------------------- HARDWARE
 
@@ -53,7 +62,27 @@ buzzer.duty_u16(0)
 led_red = Pin(9, Pin.OUT)
 led_green = Pin(10, Pin.OUT)
 
-gps = MockGPS()
+# ---------------------------------------------------------------- LoRa (SX1278) via SPI0
+# SPI0 default alt-function pins on the Pico: SCK=GP18, MOSI=GP19, MISO=GP16.
+# NSS/RESET/DIO0 are plain GPIO, chosen from what's left free - see the pin
+# table. lora.begin() is called from the boot self-test (_check_lora), not
+# here, so a missing/faulty radio shows the "LoRa ERROR" screen instead of
+# crashing on power-up.
+
+_lora_spi = SPI(0, baudrate=5_000_000, polarity=0, phase=0,
+                 sck=Pin(18), mosi=Pin(19), miso=Pin(16))
+_lora_cs = Pin(17, Pin.OUT, value=1)
+_lora_reset = Pin(22, Pin.OUT, value=1)
+_lora_dio0 = Pin(26, Pin.IN)
+lora = SimpleLoRa(_lora_spi, _lora_cs, _lora_reset, _lora_dio0)
+
+# ---------------------------------------------------------------- GPS (NEO-6M) via UART1
+# UART1 TX=GP20 (Pico->GPS RX, unused by the module but wired for
+# completeness), RX=GP21 (GPS TX->Pico, this is the one that matters -
+# NMEA sentences arrive here).
+
+_gps_uart = UART(1, baudrate=9600, tx=Pin(20), rx=Pin(21))
+gps = GPSReader(_gps_uart)
 
 # ---------------------------------------------------------------- ROTARY ENCODER (KY-040)
 # CLK/DT give rotation (queued via IRQ so fast turns aren't missed).
@@ -207,27 +236,43 @@ def led_heartbeat():
 
 def send_over_radio(payload, silent=False):
     """
-    Placeholder transmit function - the ONLY place a message actually
-    'goes out'. TODO: replace the middle section with a real
-    sx127x.send(payload) + irq-based ACK wait once LoRa is wired; the
-    feedback calls around it (LED/buzzer) stay exactly as-is.
+    The ONLY place a message actually goes out over the air. Every
+    payload is tagged with this node's ID here (single point of change)
+    so messages are attributable once a second node exists.
 
     silent=True skips buzzer feedback only (used for SOS, which plays its
     own dedicated Morse pattern instead) - LED feedback still runs either way.
 
-    Since there's no second node yet, ACK success/failure is simulated
-    (~85% success) purely so the LED/buzzer ACK states are demonstrable
-    now instead of only after real hardware exists.
+    The actual SPI send to the SX1278 either succeeds or raises - if it
+    fails (radio not responding, wiring issue, etc.) that's a real,
+    immediate error, shown via the same error tone/LED as everything else.
+    If the SPI-level send succeeds, there's still no second node to
+    receive it yet, so delivery ACK success/failure is simulated
+    (~85% success) purely so the ACK LED/buzzer states are demonstrable
+    now instead of only after Node 2 exists.
     """
+    payload = "FROM:%s|%s" % (NODE_ID, payload)
     print("[TX] " + payload)
 
     if not silent:
         beep_transmit_start()
     led_green.value(1)          # solid green = transmitting
-    time.sleep_ms(400)          # simulated airtime / ack wait
+    try:
+        tx_ok = lora.send(payload)
+    except Exception as e:
+        print("[LoRa] send failed:", e)
+        tx_ok = False
     led_green.value(0)
 
-    success = urandom.getrandbits(8) < 217   # ~85%
+    if not tx_ok:
+        # Real radio-level failure (not the simulated ACK below) - the
+        # packet never actually left the chip.
+        if not silent:
+            beep_error(times=3, ms=400)
+        led_blink_for(led_red, duration_ms=1500, interval_ms=300)
+        return False
+
+    success = urandom.getrandbits(8) < 217   # ~85% simulated delivery ACK
     if success:
         if not silent:
             beep_ack_success()
@@ -603,9 +648,13 @@ def menu_location():
             if idx == 0:
                 render_text_screen(["Acquiring GPS", "fix..."])
                 lat, lon = gps.get_live_fix()
-                payload = "TYPE:GPS|LAT:%.5f|LON:%.5f" % (lat, lon)
-                send_over_radio(payload)
-                message_flash("Sent: %.5f,%.5f" % (lat, lon))
+                if lat is None:
+                    beep_error(times=3, ms=120)
+                    message_flash("No GPS fix!")
+                else:
+                    payload = "TYPE:GPS|LAT:%.5f|LON:%.5f" % (lat, lon)
+                    send_over_radio(payload)
+                    message_flash("Sent: %.5f,%.5f" % (lat, lon))
             elif idx == 1:
                 if gps.has_home():
                     lat, lon = gps.get_home()
@@ -618,8 +667,12 @@ def menu_location():
             elif idx == 2:
                 render_text_screen(["Acquiring GPS", "fix for home..."])
                 lat, lon = gps.get_live_fix()
-                gps.save_home(lat, lon)
-                message_flash("Home saved: %.4f,%.4f" % (lat, lon))
+                if lat is None:
+                    beep_error(times=3, ms=120)
+                    message_flash("No GPS fix!")
+                else:
+                    gps.save_home(lat, lon)
+                    message_flash("Home saved: %.4f,%.4f" % (lat, lon))
 
 
 # ---------------------------------------------------------------- SLEEP / IDLE
@@ -649,7 +702,7 @@ def main_menu():
     idx = 0
     items = ["Send Message", "Location"]
     while True:
-        render_menu("EMERGENCY COMM", items, idx, "SEL=open  SOS=alert")
+        render_menu("N1 EMERGENCY", items, idx, "SEL=open  SOS=alert")
         ev = wait_for_event(timeout_ms=INACTIVITY_SLEEP_MS)
         if ev is None:
             enter_sleep_mode()
@@ -697,17 +750,26 @@ def _check_buzzer():
 
 
 def _check_lora():
-    # STUB: SX1278 not wired in this test build. Always "passes" for now;
-    # replace with a real register read (e.g. version register check)
-    # once the radio is on the board.
-    return True
+    try:
+        return lora.begin()   # reads RegVersion over SPI - real presence check
+    except LoRaError as e:
+        print("[LoRa] begin failed:", e)
+        return False
+    except Exception as e:
+        print("[LoRa] unexpected error:", e)
+        return False
 
 
 def _check_gps():
-    # Mocked GPS always responds; small simulated failure chance purely
-    # to demonstrate the error-handling screen below in Wokwi before
-    # real hardware exists.
-    return urandom.getrandbits(8) >= 26   # ~90% pass
+    # Not waiting for a full valid fix here (real cold-start GPS fixes can
+    # take 30s+ outdoors, far too long to block boot) - just confirming the
+    # module is present and actively transmitting *something* on UART.
+    start = time.ticks_ms()
+    while time.ticks_diff(time.ticks_ms(), start) < 1500:
+        if _gps_uart.any():
+            return True
+        time.sleep_ms(20)
+    return False
 
 
 SELF_TEST_ITEMS = [
@@ -722,7 +784,7 @@ SELF_TEST_ITEMS = [
 
 
 def boot_self_test():
-    lines = ["Emergency LoRa Dev", "Starting..."]
+    lines = ["NODE 1 - LoRa Dev", "Starting..."]
     render_text_screen(lines)
     time.sleep_ms(500)
     for name, check_fn in SELF_TEST_ITEMS:
