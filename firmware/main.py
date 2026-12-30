@@ -842,10 +842,19 @@ def render_menu(title, items, idx, footer=""):
 
 
 def render_text_screen(lines, footer=""):
+    """Each entry in `lines` can be a plain string (left-aligned, the
+    default) or a (text, "center") tuple to horizontally center that one
+    line - e.g. for a banner line like "!!! SOS !!!" among otherwise
+    left-aligned rows."""
     oled.fill(0)
     y = 0
     for line in lines:
-        oled.text(line, 0, y)
+        if isinstance(line, tuple):
+            text, align = line
+        else:
+            text, align = line, "left"
+        x = max(0, (128 - len(text) * 8) // 2) if align == "center" else 0
+        oled.text(text, x, y)
         y += 10
     if footer:
         oled.text(footer, 0, 56)
@@ -890,7 +899,7 @@ def message_flash(text, delay_ms=1200):
 # ---------------------------------------------------------------- SOS (usable from anywhere)
 
 def trigger_sos():
-    render_text_screen(["!!! SOS !!!", "Transmitting", "emergency alert"])
+    render_text_screen(["", ("!!! SOS !!!", "center"), "", "Transmitting", "emergency alert"])
     for symbol in morse.SOS_PATTERN:
         if symbol == '.':
             led_red.value(1)
@@ -908,7 +917,12 @@ def trigger_sos():
     # generic transmit/ack beep is skipped here (silent=True) - the LED
     # ack feedback (success/fail) still plays.
     acked = send_over_radio(payload, silent=True)
-    message_flash("SOS SENT" if acked else "SOS TX - no ACK", 1000)
+    # Reuses the same shared flash_send_result() every other send path
+    # already uses - previously SOS had its own one-off "SOS TX - no ACK"
+    # wording here instead of the unified "No Ack Received / Message Not
+    # Sent" screen, which was both less clear and inconsistent with the
+    # rest of the firmware's failure messaging.
+    flash_send_result(acked, ["SOS SENT"], delay_ms=1000)
 
 
 # ---------------------------------------------------------------- MESSAGE MENU
@@ -1167,7 +1181,7 @@ def acquire_gps_fix_interactive(action_label="Locating"):
             return gps.get_cached_fix()
         elapsed_s = time.ticks_diff(time.ticks_ms(), start) // 1000
         render_text_screen(
-            [action_label + "...", "%ds (up to ~5min)" % elapsed_s, "SOS still works"],
+            [action_label + "...", "%ds (up to ~5min)" % elapsed_s, "", "SOS still works"],
             "BACK=cancel",
         )
         ev = wait_for_event(timeout_ms=1000)   # redraw ~every second either way

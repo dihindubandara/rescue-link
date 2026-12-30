@@ -1,8 +1,12 @@
 # Development history
 
-## Stage 05 · Controls and accessibility
+## v0.5.0 · Stage 05 · Controls and accessibility
 
-### main11.py · Dismissal and deletion cues
+### main12.py · OLED layout and send results
+
+Center the outgoing SOS heading, add space to the GPS search screen and route SOS results through the shared send-status display.
+
+### [main11.py](https://github.com/dihindubandara/rescue-link/tree/cf1a4e0d8b741d3e1da98cc689ae3a538310d2f1) · Dismissal and deletion cues
 
 Label the incoming SOS action SEND=dismiss. Play a deletion cue when BACK removes a custom-text character.
 

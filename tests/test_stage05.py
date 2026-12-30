@@ -264,7 +264,7 @@ class Stage05(unittest.TestCase):
         with patch.object(self.app, "message_flash") as flash, \
                 patch.object(self.app, "beep_error") as error:
             self.app.trigger_sos()
-            flash.assert_called_once_with("SOS TX - no ACK", 1000)
+            flash.assert_called_once_with(["No Ack Received", "Message Not Sent"], 1500)
             self.assertEqual(error.call_count, 1)
 
     def test_morse(self):
@@ -420,6 +420,27 @@ class Stage05(unittest.TestCase):
             a.show_incoming_message({"type": "SOS", "from": "NODE2", "text": "MSG:EMERGENCY"})
             self.assertEqual(screen.call_args.args[1], "SEND=dismiss")
             flash.assert_called_once_with("SOS Dismissed", delay_ms=3000)
+
+    def test_outgoing_sos_success_and_centering(self):
+        a = self.app
+        with patch.object(a, "send_over_radio", return_value=True), \
+                patch.object(a, "message_flash") as flash:
+            a.trigger_sos()
+            a.oled.text.assert_any_call("!!! SOS !!!", 20, 10)
+            flash.assert_called_once_with(["SOS SENT"], 1000)
+
+    def test_centered_text_left_boundary(self):
+        a = self.app
+        text = "A" * 18
+        a.render_text_screen([(text, "center"), "NEXT"])
+        a.oled.text.assert_any_call(text, 0, 0)
+        a.oled.text.assert_any_call("NEXT", 0, 10)
+
+    def test_gps_search_spacing(self):
+        a = self.app
+        with patch.object(a, "wait_for_event", return_value="back"):
+            self.assertIsNone(a.acquire_gps_fix_interactive())
+        a.oled.text.assert_any_call("SOS still works", 0, 30)
 
 
 if __name__ == "__main__":

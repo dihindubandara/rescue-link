@@ -16,6 +16,7 @@ sha256sum -c docs/stage-05.sha256
 | main9.py | 38 | Encoder and SOS wake-up |
 | main10.py | 43 | Blind Morse shortcuts |
 | main11.py | 45 | Dismissal and deletion cues |
+| main12.py | 48 | OLED layout and send results |
 
 Each count belongs to the test suite in that revision. The suites share tests, so the counts are not cumulative. Run the suite from the desired commit.
 
@@ -26,6 +27,8 @@ The tests feed encoder states and button releases into the application. They exe
 The long-press checks cover idle entry, shared event handling, SOS priority, nested entry prevention and cleanup after a timeout.
 
 The suite verifies the delete cue and checks the incoming SOS footer separately from the local dismissal notice.
+
+Display checks cover the centered SOS heading, long text alignment, GPS spacing and the success and failure display paths. These tests inspect drawing calls, not physical legibility.
 
 ## Messaging and GPS regression checks
 
